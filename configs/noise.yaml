@@ -1,0 +1,15 @@
+noise_experiment:
+  enabled: true
+  output_base_dir: "results/RQ2_realworld_noise_experiment_result"
+  
+  irrelevant_features:
+    enabled: true
+    ratios: [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10]
+    
+  duplicated_anomalies:
+    enabled: true
+    duplicate_times: [2, 3, 4, 5, 6, 7, 8, 9, 10]
+    
+  label_contamination:
+    enabled: true
+    ratios: [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10]

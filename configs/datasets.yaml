@@ -1,0 +1,33 @@
+# Dataset benchmark suites configuration
+# To run ALL datasets in a domain: leave `selected_datasets: []`
+# To run specific datasets only: list their names under `selected_datasets`, e.g. ["14_glass", "15_Hepatitis"]
+
+domains:
+  Classical:
+    enabled: true
+    type: "npz"
+    dir: "data/Classical"
+    selected_datasets: [] # Empty = run all 47 classical datasets
+
+  CV_by_Res18:
+    enabled: false
+    type: "npz"
+    dir: "data/CV_by_Res18"
+    selected_datasets: [] # e.g. ["CIFAR10_0", "FashionMNIST_0", "MNIST-C_brightness"]
+
+  NLP_by_BERT:
+    enabled: false
+    type: "npz"
+    dir: "data/NLP_by_BERT"
+    selected_datasets: [] # e.g. ["20news_0", "agnews_0", "imdb"]
+
+  Synthetic_datasets:
+    enabled: false
+    type: "csv"
+    base_dir: "data/Synthetic_datasets"
+    scenarios:
+      - "cluster_outliers_datasets"
+      - "global_outliers_datasets"
+      - "local_outliers_datasets"
+      - "dependency_outliers_datasets"
+    selected_datasets: [] # e.g. ["14_glass", "2_annthyroid"]

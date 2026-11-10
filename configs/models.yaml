@@ -1,0 +1,42 @@
+models:
+  SFF_OD:
+    class: "models.sff_od.SFF_OD"
+    enabled: true
+    params:
+      k_neighbors: 10
+      contamination: 0.01
+      min_eigenvalue: 1e-6
+      gamma: 1e-3
+      metric: "binary" # Options: binary, heat, cosine, identity
+      t: 1.0
+
+  DVM_AD:
+    class: "models.dvm_ad.DVM_AD_Adapter"
+    enabled: true
+    params:
+      mode: "both"
+      eps: 0.1
+      artificial_mode: "max"
+      use_faiss: true
+
+  KNFST:
+    class: "models.knfst.KNFST_Adapter"
+    enabled: true
+    params:
+      rcond: 1e-6
+
+  NeuTraLAD:
+    class: "models.neutralad.NeuTraLAD_Adapter"
+    enabled: true
+    params:
+      epochs: 50
+      batch_size: 64
+      lr: 0.001
+
+  DRLAD:
+    class: "models.drlad.DRLAD_Adapter"
+    enabled: true
+    params:
+      epochs: 50
+      batch_size: 64
+      lr: 0.001

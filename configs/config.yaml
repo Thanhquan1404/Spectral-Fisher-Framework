@@ -1,0 +1,28 @@
+system:
+  seed: 42
+  device: "auto" # "auto" resolves to cuda -> mps -> cpu
+  n_jobs: -1
+
+preprocessing:
+  scaler: "StandardScaler" # Options: StandardScaler, RobustScaler, MinMaxScaler, Normalizer, QuantileTransformer, MaxAbsScaler
+  variance_threshold: 1e-6
+  max_samples: 10000
+
+cross_validation:
+  n_splits: 5
+  shuffle: true
+  seed: 42
+
+logging:
+  console_level: "INFO"
+  file_level: "DEBUG"
+  log_dir: "logs"
+  live_stream: true
+
+output:
+  results_dir: "results"
+
+dashboard:
+  host: "127.0.0.1"
+  port: 8000
+  auto_open: true
