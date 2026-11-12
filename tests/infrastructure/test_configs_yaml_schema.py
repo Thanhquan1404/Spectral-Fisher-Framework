@@ -54,11 +54,11 @@ def test_default_config_schema_and_generic_profiles() -> None:
 
 
 def test_classical_dataset_pools_match_adbench_on_disk() -> None:
-    selected_19 = _load_yaml(CONFIGS_DIR / "data" / "classical_selected_19.yaml")
-    all_47 = _load_yaml(CONFIGS_DIR / "data" / "classical_all_47.yaml")
-    donors = _load_yaml(CONFIGS_DIR / "data" / "scalability_donors.yaml")
-    cv = _load_yaml(CONFIGS_DIR / "data" / "cv_res18.yaml")
-    nlp = _load_yaml(CONFIGS_DIR / "data" / "nlp_bert.yaml")
+    selected_19 = _load_yaml(CONFIGS_DIR / "adbench" / "classical_selected_19.yaml")
+    all_47 = _load_yaml(CONFIGS_DIR / "adbench" / "classical_all_47.yaml")
+    donors = _load_yaml(CONFIGS_DIR / "adbench" / "scalability_donors.yaml")
+    cv = _load_yaml(CONFIGS_DIR / "adbench" / "cv_res18.yaml")
+    nlp = _load_yaml(CONFIGS_DIR / "adbench" / "nlp_bert.yaml")
 
     assert len(selected_19["datasets"]) == 19
     assert len(all_47["datasets"]) == 47

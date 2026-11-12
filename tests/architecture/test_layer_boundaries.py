@@ -58,6 +58,22 @@ def test_domain_layer_is_pure_and_has_no_outer_imports() -> None:
             )
 
 
+def test_application_and_external_layer_boundaries() -> None:
+    app_files = list((SRC_DIR / "application").rglob("*.py"))
+    for py_file in app_files:
+        for mod in _collect_imported_modules(py_file):
+            assert not mod.startswith(("src.infrastructure", "src.external")), (
+                f"Application boundary violation in {py_file}: imports {mod!r}"
+            )
+
+    ext_files = list((SRC_DIR / "external").rglob("*.py"))
+    for py_file in ext_files:
+        for mod in _collect_imported_modules(py_file):
+            assert not mod.startswith(("src.application", "src.infrastructure")), (
+                f"External boundary violation in {py_file}: imports {mod!r}"
+            )
+
+
 def test_no_catch_all_utility_modules_in_src() -> None:
     forbidden_names = {"utils.py", "helpers.py", "common.py"}
     for py_file in SRC_DIR.rglob("*.py"):
