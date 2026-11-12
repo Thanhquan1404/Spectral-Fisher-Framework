@@ -58,6 +58,23 @@ class AuthorBaselineModelAdapter:
         scores = self._raw.decision_function(np.asarray(X))
         return np.asarray(scores, dtype=np.float64).ravel()
 
+    def training_scores(self, X_train: Any) -> np.ndarray:
+        """Return training nominal scores, excluding exact self-matches for basepoint models."""
+        if not self._fitted:
+            raise RuntimeError(f"Detector {self.model_name!r} must be fitted before scoring.")
+        stored = getattr(self._raw, "train_scores_", None)
+        if stored is not None:
+            return np.asarray(stored, dtype=np.float64).ravel()
+        basepoints = getattr(self._raw, "basepoint_X", None)
+        if basepoints is not None and len(basepoints) > 1 and self._capabilities.supports_transform:
+            from sklearn.neighbors import NearestNeighbors
+
+            projected = np.asarray(self.transform(X_train), dtype=np.asarray(basepoints).dtype)
+            nn = NearestNeighbors(n_neighbors=2).fit(basepoints)
+            distances, _ = nn.kneighbors(projected)
+            return np.asarray(distances[:, 1], dtype=np.float64).ravel()
+        return self.decision_function(X_train)
+
     def predict_scores(
         self, X: Any, threshold: float | None = None
     ) -> tuple[np.ndarray, np.ndarray]:

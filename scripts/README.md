@@ -1,0 +1,132 @@
+# Experiment Scripts & Execution Guide
+
+This directory contains composable CLI runners and observability tools for the SFF-OD benchmark suite.
+
+## Available Scripts
+
+| Script | Purpose |
+| :--- | :--- |
+| `scripts/run_rq1.py` | Run the **RQ1 Effectiveness Benchmark** (leak-free K-fold CV, multi-seed evaluation, `(1 - nu)` quantile calibration, Friedman/Nemenyi/Holm-Wilcoxon tests, statistical plots, and Terminal 1 logs). |
+| `scripts/run_dashboard.py` | Launch **Terminal 2 Live Rich Dashboard** showing overall completion, per-model success %, dataset progress, and `SFF_OD` vs. best baseline comparisons configured via `configs/external/dashboard.yaml`. |
+| `scripts/preview_observability.py` | Simulate a fast Terminal 1 run without fitting real models (useful for testing logging formatting and dashboard layout). |
+| `scripts/generate_synthetic.py` | Generate synthetic tabular benchmark datasets for robustness/scalability experiments. |
+
+---
+
+## Two-Terminal Live Monitoring Workflow
+
+Open two terminals in the repository root:
+
+**Terminal 2 (Live Dashboard — start first or anytime during a run):**
+```bash
+.venv/bin/python scripts/run_dashboard.py --dashboard-config configs/external/dashboard.yaml
+```
+Optional flags:
+- `--snapshot logs/progress_state.json`: Path to snapshot JSON emitted by Terminal 1.
+- `--refresh-hz 4.0`: Polling refresh rate.
+- `--once`: Render a single static frame and exit (useful in CI/headless inspection).
+
+**Terminal 1 (RQ1 Execution Runner):**
+Run any execution mode below in Terminal 1 while Terminal 2 updates in real time.
+
+---
+
+## Clean RQ1 Execution Modes (`scripts/run_rq1.py`)
+
+### 1. Quick Smoke Mode (fast verification)
+Runs `configs/experiment/quick_smoke.yaml`:
+```bash
+.venv/bin/python scripts/run_rq1.py --preset experiment/quick_smoke.yaml
+```
+Fastest single-model smoke verification:
+```bash
+.venv/bin/python scripts/run_rq1.py --preset experiment/quick_smoke.yaml --models SFF_OD --datasets 14_glass --n-splits 2
+```
+
+### 2. Paper Preset Modes (`paper_rq1_to_rq6.yaml`)
+Run the curated 19-dataset benchmark (`rq1_selected_19`) or the complete 47-dataset benchmark (`rq1_all_47`):
+```bash
+# Curated 19 ADBench classical datasets
+.venv/bin/python scripts/run_rq1.py --preset experiment/paper_rq1_to_rq6.yaml --run-name rq1_selected_19
+
+# Full 47 ADBench classical datasets
+.venv/bin/python scripts/run_rq1.py --preset experiment/paper_rq1_to_rq6.yaml --run-name rq1_all_47
+```
+
+### 3. Custom Composed Subset Mode (explicit config + CLI overrides)
+Compose specific data pool, model groups, hardware profile, or CV protocol overrides cleanly:
+```bash
+.venv/bin/python scripts/run_rq1.py \
+  --preset experiment/paper_rq1_to_rq6.yaml \
+  --run-name rq1_selected_19 \
+  --data-config adbench/classical_selected_19.yaml \
+  --model-configs model/sff_od.yaml model/spectral_baselines.yaml model/deep_baselines.yaml \
+  --models SFF_OD DVM_AD KNFST DRLAD NeuTraL_AD \
+  --datasets 2_annthyroid 6_cardio 14_glass \
+  --hardware auto \
+  --scaler StandardScaler \
+  --nu 0.1 \
+  --n-splits 5 \
+  --seeds 42 43 44 45 46 \
+  --max-samples 0
+```
+
+---
+
+## CLI Parameter Reference (`scripts/run_rq1.py`)
+
+| Parameter | Default | Description |
+| :--- | :--- | :--- |
+| `--config-root` | `configs` | Root directory containing `default.yaml`, presets, data, model, and scenario YAMLs. |
+| `--preset` | `experiment/quick_smoke.yaml` | Experiment preset YAML relative to `--config-root`. |
+| `--run-name` | `None` | Sub-run key inside a multi-run preset (`rq1_selected_19`, `rq1_all_47`, etc.). |
+| `--scenario` | `None` | Override scenario YAML (e.g. `scenario/rq1_effectiveness.yaml`). |
+| `--data-config` | `None` | Override ADBench pool YAML (`adbench/classical_selected_19.yaml`, `adbench/classical_all_47.yaml`). |
+| `--model-configs` | `None` | Override model YAML list (`model/sff_od.yaml`, `model/spectral_baselines.yaml`, `model/classical_baselines.yaml`, `model/deep_baselines.yaml`). |
+| `--models` | `None` | Subset filter of model names (e.g. `SFF_OD DVM_AD KNFST OCSVM IForest DRLAD NeuTraL_AD`). |
+| `--datasets` | `None` | Subset filter of dataset stems (e.g. `2_annthyroid 6_cardio`). |
+| `--hardware` | `None` | Hardware profile (`auto`, `cpu_dev`, `mac_m4_mps`, `rtx3090_cuda`). |
+| `--scaler` | `None` | Fit-on-train-only feature scaler (`StandardScaler`, `RobustScaler`, `MinMaxScaler`, `PowerTransformer`). |
+| `--nu` | `0.1` (from config) | Quantile threshold calibration fraction `1 - nu` computed strictly on nominal train scores (`y == 0`). |
+| `--n-splits` | `5` (from config) | Number of stratified CV folds (`>= 2`). |
+| `--seeds` | `42..46` (from config) | Seeds for stochastic models (`SFF_OD`, deep baselines); deterministic models run once using `base_seed`. |
+| `--max-samples` | from preset | Sample cap per dataset (`> 0`), or `0` to disable capping and load full datasets. |
+| `--run-id` | UTC `YYYYMMDD_HHMMSS` | Custom `run_time_id` directory name under `outputs/RQ1/`. |
+| `--output-dir` | `outputs` | Override root output folder (`{output-dir}/RQ1/{run_time_id}/`). |
+| `--log-dir` | `logs` | Directory for Terminal 1 plain-text logs (`rq1_{run_time_id}.log`). |
+| `--snapshot` | `logs/progress_state.json` | JSON state path watched by Terminal 2 `run_dashboard.py`. |
+| `--no-figures` | `False` | Skip generating PNG plots in `statistic/figures/`. |
+| `--no-archive` | `False` | Skip copying `progress_state.json` into `outputs/RQ1/{run_time_id}/`. |
+| `--fail-fast` | `False` | Abort immediately on the first failing unit instead of logging `FAIL` and continuing. |
+
+---
+
+## Generated Output Structure & Metric Scales
+
+Every RQ1 execution writes a self-contained directory under `outputs/RQ1/{run_time_id}/`:
+
+```text
+outputs/RQ1/{run_time_id}/
+├── progress_state.json                         # Archived final dashboard state
+├── folds/
+│   ├── SFF_OD_rq1_experiment.csv               # Raw per-(dataset, fold, seed) rows + calibration threshold
+│   ├── DVM_AD_rq1_experiment.csv
+│   └── ...
+└── statistic/
+    ├── run_setup.json                          # Resolved preset, protocol, models, and datasets
+    ├── models_kfold_summary.csv                # Mean & std across seeds per (dataset, model, fold)
+    ├── models_seed_summary.csv                 # Per-dataset and overall ("ALL") seed stability summary
+    ├── models_total_summary.csv                # Overall (dataset, model) benchmark table across folds & seeds
+    ├── statistical_tests.csv                   # Long-format Friedman, Nemenyi CD, average ranks & Holm-Wilcoxon
+    ├── statistical_tests.json                  # Full nested statistical test report
+    └── figures/
+        ├── cd_diagram_aucpr.png                # Critical Difference diagram (AUCPR)
+        ├── cd_diagram_aucroc.png               # Critical Difference diagram (AUCROC)
+        ├── cd_diagram_f1.png                   # Critical Difference diagram (F1)
+        └── models_score_comparison.png         # Distribution boxplot across evaluated datasets
+```
+
+**Metric Scale Convention:**
+- `aucroc`, `aucpr`, `accuracy`, `f1`, `precision`, `recall` are strictly stored in `[0, 1]`.
+- `mcc` (Matthews Correlation Coefficient) is strictly stored in `[-1, 1]`.
+- Timing fields (`time_train`, `time_test`, `time_total`) are reported in seconds; memory fields (`peak_memory_mb`, `memory_delta_mb`) are reported in MiB.

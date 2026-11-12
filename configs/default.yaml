@@ -62,7 +62,7 @@ protocol:
 paths:
   data_root: "adbench"
   models_dir: "models"
-  outputs_experiments_dir: "outputs/experiments"
+  outputs_experiments_dir: "outputs"
   outputs_hpo_dir: "outputs/hpo"
   logs_dir: "logs"
 

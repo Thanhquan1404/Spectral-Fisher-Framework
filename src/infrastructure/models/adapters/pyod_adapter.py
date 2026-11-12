@@ -59,6 +59,15 @@ class PyOdModelAdapter:
         scores = self._raw.decision_function(X_arr)
         return np.asarray(scores, dtype=np.float64).ravel()
 
+    def training_scores(self, X_train: Any) -> np.ndarray:
+        """Return PyOD in-sample decision_scores_ when available to avoid NN self-match."""
+        if not self._fitted:
+            raise RuntimeError(f"Detector {self.model_name!r} must be fitted before scoring.")
+        stored = getattr(self._raw, "decision_scores_", None)
+        if stored is not None:
+            return np.asarray(stored, dtype=np.float64).ravel()
+        return self.decision_function(X_train)
+
     def predict_scores(
         self, X: Any, threshold: float | None = None
     ) -> tuple[np.ndarray, np.ndarray]:

@@ -78,7 +78,7 @@ def _build_paths(raw: Mapping[str, Any]) -> PathsConfig:
     return PathsConfig(
         data_root=str(raw.get("data_root", "adbench")),
         models_dir=str(raw.get("models_dir", "models")),
-        outputs_experiments_dir=str(raw.get("outputs_experiments_dir", "outputs/experiments")),
+        outputs_experiments_dir=str(raw.get("outputs_experiments_dir", "outputs")),
         outputs_hpo_dir=str(raw.get("outputs_hpo_dir", "outputs/hpo")),
         logs_dir=str(raw.get("logs_dir", "logs")),
     )

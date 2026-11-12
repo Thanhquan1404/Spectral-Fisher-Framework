@@ -60,6 +60,18 @@ class SffOdModelAdapter:
         X_arr = np.asarray(X, dtype=np.float64)
         return np.asarray(self._raw.decision_function(X_arr), dtype=np.float64).ravel()
 
+    def training_scores(self, X_train: Any) -> np.ndarray:
+        """Compute non-self nominal training deviance scores for (1 - nu) calibration."""
+        if not self._fitted:
+            raise RuntimeError(f"Detector {self.model_name!r} must be fitted before scoring.")
+        nn_model = getattr(self._raw, "nn_model", None)
+        X_arr = np.asarray(X_train, dtype=np.float64)
+        if nn_model is not None and len(X_arr) > 1:
+            projected = self.transform(X_arr)
+            distances, _ = nn_model.kneighbors(projected, n_neighbors=2)
+            return np.asarray(distances[:, 1], dtype=np.float64).ravel()
+        return self.decision_function(X_arr)
+
     def predict_scores(
         self, X: Any, threshold: float | None = None
     ) -> tuple[np.ndarray, np.ndarray]:

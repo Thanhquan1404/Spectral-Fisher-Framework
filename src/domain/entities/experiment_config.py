@@ -86,7 +86,7 @@ class PathsConfig:
 
     data_root: str = "adbench"
     models_dir: str = "models"
-    outputs_experiments_dir: str = "outputs/experiments"
+    outputs_experiments_dir: str = "outputs"
     outputs_hpo_dir: str = "outputs/hpo"
     logs_dir: str = "logs"
 

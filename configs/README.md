@@ -54,7 +54,7 @@ When `src/shared_helpers/config_loader.py` resolves a benchmark run, values merg
 ### Strict HPO Isolation
 
 `configs/hpo/` is **never merged** into benchmark experiment configs:
-- Benchmark experiments use 5-fold CV and write under `outputs/experiments/`.
+- Benchmark experiments use 5-fold CV and write under `outputs/<RQ>/<run_time_id>/` (e.g., `outputs/RQ1/{run_time_id}/{folds,statistic/figures}/`).
 - HPO studies use `configs/hpo/default_hpo.yaml` (`train/val/test = 60/20/20`) and write exclusively to `outputs/hpo/`.
 
 ---

@@ -1,0 +1,305 @@
+"""Terminal 1 CLI runner for RQ1 Effectiveness Benchmark with live Terminal 2 observability.
+
+Composes YAML configuration presets/overrides from configs/, wires Clean Architecture
+Infrastructure adapters and /models definitions into RQ1EffectivenessUseCase, streams
+structured color logs (Channel 1), and publishes live ProgressState snapshots (Channel 2).
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+import sys
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from src.application.scenarios.rq1_effectiveness import RQ1EffectivenessUseCase
+from src.application.services.fold_preparation import compute_model_unit_totals
+from src.application.services.progress_tracker import (
+    ProgressTracker,
+    build_setup_summary_from_experiment,
+)
+from src.domain.entities.experiment_config import ExperimentBundle, ModelSpec
+from src.external.logging.progress_monitor import TwoChannelProgressMonitor
+from src.external.logging.structured_logger import StructuredTerminalLogger
+from src.infrastructure.data.adbench_repository import AdbenchDataRepository
+from src.infrastructure.data.fold_preprocessor import SklearnFoldPreprocessor
+from src.infrastructure.data.stratified_splitter import SklearnStratifiedSplitter
+from src.infrastructure.models.adapter_factory import ModelAdapterFactory
+from src.infrastructure.models.storage_model_loader import StorageModelLoader
+from src.infrastructure.persistence.experiment_result_store import FileExperimentResultStore
+from src.infrastructure.persistence.progress_snapshot_store import JsonProgressSnapshotStore
+from src.infrastructure.reporting.rq1_figure_exporter import MatplotlibRQ1FigureExporter
+from src.infrastructure.tracking.metric_evaluator import SklearnMetricEvaluator
+from src.infrastructure.tracking.resource_tracker import PsutilResourceTracker
+from src.infrastructure.tracking.statistical_analyzer import ScipyStatisticalAnalyzer
+from src.shared_helpers.config_loader import load_experiment_bundle
+from src.shared_helpers.dashboard_config_loader import load_dashboard_config
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create argument parser supporting clean preset and modular override execution modes."""
+    parser = argparse.ArgumentParser(
+        description="Run SFF-OD RQ1 Effectiveness Benchmark with live observability."
+    )
+    parser.add_argument(
+        "--config-root",
+        default="configs",
+        help="Root configuration directory (default: configs).",
+    )
+    parser.add_argument(
+        "--preset",
+        default="experiment/quick_smoke.yaml",
+        help="Experiment preset under configs/ (default: experiment/quick_smoke.yaml).",
+    )
+    parser.add_argument(
+        "--run-name",
+        default=None,
+        help="Run key inside a multi-run preset (e.g. rq1_selected_19 or rq1_all_47).",
+    )
+    parser.add_argument(
+        "--scenario",
+        default=None,
+        help="Override scenario YAML relative to config-root (e.g. scenario/rq1_effectiveness.yaml).",
+    )
+    parser.add_argument(
+        "--data-config",
+        default=None,
+        help="Override data pool YAML (e.g. adbench/classical_selected_19.yaml).",
+    )
+    parser.add_argument(
+        "--model-configs",
+        nargs="+",
+        default=None,
+        help="Override list of model group YAMLs (e.g. model/sff_od.yaml model/spectral_baselines.yaml).",
+    )
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        default=None,
+        help="Filter to specific configured model names (e.g. SFF_OD DVM_AD KNFST).",
+    )
+    parser.add_argument(
+        "--datasets",
+        nargs="+",
+        default=None,
+        help="Filter to specific dataset stems (e.g. 2_annthyroid 14_glass).",
+    )
+    parser.add_argument(
+        "--hardware",
+        default=None,
+        help="Override hardware profile (auto, cpu_dev, mac_m4_mps, rtx3090_cuda).",
+    )
+    parser.add_argument(
+        "--scaler",
+        default=None,
+        help="Override preprocessing scaler (e.g. StandardScaler, RobustScaler, MinMaxScaler).",
+    )
+    parser.add_argument(
+        "--nu",
+        type=float,
+        default=None,
+        help="Override quantile calibration parameter nu strictly in (0, 1) (default from config: 0.1).",
+    )
+    parser.add_argument(
+        "--seeds",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Override stochastic seed list (e.g. 42 43 44).",
+    )
+    parser.add_argument(
+        "--n-splits",
+        type=int,
+        default=None,
+        help="Override stratified CV fold count (>= 2).",
+    )
+    parser.add_argument(
+        "--max-samples",
+        type=int,
+        default=None,
+        help="Cap samples per dataset (>0), or 0 to disable cap and use full datasets.",
+    )
+    parser.add_argument(
+        "--run-id",
+        default=None,
+        help="Explicit run_time_id folder name under outputs/RQ1/ (default: UTC YYYYMMDD_HHMMSS).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=None,
+        help="Override root outputs directory (defaults to paths.outputs_experiments_dir).",
+    )
+    parser.add_argument(
+        "--snapshot",
+        default=None,
+        help="Override live JSON snapshot path for Terminal 2 dashboard.",
+    )
+    parser.add_argument(
+        "--log-dir",
+        default=None,
+        help="Override directory for plain-text .log output (defaults to paths.logs_dir).",
+    )
+    parser.add_argument(
+        "--no-figures",
+        action="store_true",
+        help="Skip rendering CD diagram & score comparison PNGs under statistic/figures/.",
+    )
+    parser.add_argument(
+        "--no-archive",
+        action="store_true",
+        help="Skip archiving progress_state.json inside outputs/RQ1/{run_time_id}/.",
+    )
+    parser.add_argument(
+        "--fail-fast",
+        action="store_true",
+        help="Abort immediately on first unit failure instead of logging FAIL and continuing.",
+    )
+    return parser
+
+
+def _apply_cli_overrides(bundle: ExperimentBundle, args: argparse.Namespace) -> ExperimentBundle:
+    models: dict[str, ModelSpec] = dict(bundle.models)
+    if args.models:
+        missing = [m for m in args.models if m not in models]
+        if missing:
+            raise ValueError(
+                f"Unknown model names in --models: {missing}. Available: {list(models.keys())}"
+            )
+        models = {m: models[m] for m in args.models}
+
+    data_pool = bundle.data_pool
+    if args.datasets:
+        merged_pool = tuple(dict.fromkeys([*data_pool.datasets, *args.datasets]))
+        data_pool = replace(
+            data_pool,
+            datasets=merged_pool,
+            selected_datasets=tuple(args.datasets),
+        )
+    if args.max_samples is not None:
+        resolved_cap = None if args.max_samples <= 0 else args.max_samples
+        data_pool = replace(data_pool, max_samples=resolved_cap)
+
+    preprocessing = bundle.protocol.preprocessing
+    if args.scaler is not None:
+        avail = tuple(dict.fromkeys([*preprocessing.available_scalers, args.scaler]))
+        preprocessing = replace(
+            preprocessing,
+            scaler=args.scaler,
+            available_scalers=avail,
+        )
+
+    protocol = replace(
+        bundle.protocol,
+        n_splits=args.n_splits if args.n_splits is not None else bundle.protocol.n_splits,
+        calibration_nu=args.nu if args.nu is not None else bundle.protocol.calibration_nu,
+        stochastic_seeds=(
+            tuple(args.seeds) if args.seeds is not None else bundle.protocol.stochastic_seeds
+        ),
+        preprocessing=preprocessing,
+    )
+
+    paths = bundle.paths
+    if args.output_dir is not None:
+        paths = replace(paths, outputs_experiments_dir=args.output_dir)
+
+    return replace(
+        bundle,
+        protocol=protocol,
+        paths=paths,
+        data_pool=data_pool,
+        models=models,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse CLI arguments, build RQ1 dependencies, execute benchmark, and return exit code."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    bundle = load_experiment_bundle(
+        config_root=args.config_root,
+        preset_config=args.preset,
+        run_name=args.run_name,
+        data_config=args.data_config,
+        model_configs=args.model_configs,
+        scenario_config=args.scenario,
+        hardware_profile=args.hardware,
+    )
+    bundle = _apply_cli_overrides(bundle, args)
+
+    run_id = args.run_id or datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    logs_dir = Path(args.log_dir) if args.log_dir else Path(bundle.paths.logs_dir)
+    log_path = logs_dir / f"rq1_{run_id}.log"
+    snapshot_path = (
+        Path(args.snapshot)
+        if args.snapshot
+        else logs_dir / bundle.monitoring.progress_state_filename
+    )
+
+    setup = build_setup_summary_from_experiment(
+        bundle,
+        run_id=run_id,
+        log_path=str(log_path),
+    )
+    rq_output_root = str(Path(bundle.paths.outputs_experiments_dir) / bundle.scenario.rq_id)
+    setup = replace(setup, output_dir=rq_output_root)
+
+    active_datasets = bundle.data_pool.active_datasets()
+    model_totals = compute_model_unit_totals(bundle.models, len(active_datasets), bundle.protocol)
+
+    logger = StructuredTerminalLogger(log_file_path=log_path)
+    snapshot_store = JsonProgressSnapshotStore(snapshot_path)
+    monitor = TwoChannelProgressMonitor(
+        logger=logger,
+        snapshot_store=snapshot_store,
+        archive_on_finish=not args.no_archive,
+    )
+    dash_cfg = load_dashboard_config()
+    tracker = ProgressTracker(
+        setup=setup,
+        monitor=monitor,
+        model_total_units=model_totals,
+        ranking_metric=dash_cfg.comparison_panel.ranking_metric,
+    )
+
+    use_case = RQ1EffectivenessUseCase(
+        data_repository=AdbenchDataRepository(data_root=bundle.paths.data_root),
+        cv_splitter=SklearnStratifiedSplitter(),
+        preprocessor=SklearnFoldPreprocessor(),
+        model_factory=ModelAdapterFactory(
+            StorageModelLoader(models_dir=bundle.paths.models_dir)
+        ),
+        resource_tracker=PsutilResourceTracker(),
+        metric_evaluator=SklearnMetricEvaluator(),
+        statistical_tester=ScipyStatisticalAnalyzer(),
+        result_store=FileExperimentResultStore(),
+        reporting=None if args.no_figures else MatplotlibRQ1FigureExporter(),
+    )
+
+    try:
+        summary = use_case.execute(
+            bundle,
+            run_id=run_id,
+            tracker=tracker,
+            render_figures=not args.no_figures,
+            fail_fast=args.fail_fast,
+        )
+    except KeyboardInterrupt:
+        return 130
+    except Exception:
+        return 1
+
+    print(
+        f"[RQ1] Done run_id={summary.run_id} | succeeded={summary.succeeded_units}/{summary.total_units} "
+        f"| failed={summary.failed_units} | output={summary.output_dir}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
