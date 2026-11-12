@@ -1,0 +1,66 @@
+"""Static AST architecture tests enforcing Clean Architecture boundaries."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SRC_DIR = REPO_ROOT / "src"
+DOMAIN_DIR = SRC_DIR / "domain"
+
+FORBIDDEN_DOMAIN_ROOT_IMPORTS: frozenset[str] = frozenset(
+    {
+        "yaml",
+        "pydantic",
+        "torch",
+        "numpy",
+        "scipy",
+        "pandas",
+        "sklearn",
+        "pyod",
+        "optuna",
+        "rich",
+        "matplotlib",
+        "seaborn",
+        "psutil",
+        "os",
+        "io",
+        "pathlib",
+    }
+)
+
+
+def _collect_imported_modules(py_file: Path) -> set[str]:
+    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    return imported
+
+
+def test_domain_layer_is_pure_and_has_no_outer_imports() -> None:
+    domain_files = list(DOMAIN_DIR.rglob("*.py"))
+    assert domain_files, "Expected at least one module in src/domain/"
+    for py_file in domain_files:
+        imported = _collect_imported_modules(py_file)
+        for mod in imported:
+            top_level = mod.split(".")[0]
+            assert top_level not in FORBIDDEN_DOMAIN_ROOT_IMPORTS, (
+                f"Domain purity violation in {py_file}: forbidden import {mod!r}"
+            )
+            assert not mod.startswith(("src.application", "src.infrastructure", "src.external", "src.shared_helpers")), (
+                f"Dependency rule violation in {py_file}: domain imports outer layer {mod!r}"
+            )
+
+
+def test_no_catch_all_utility_modules_in_src() -> None:
+    forbidden_names = {"utils.py", "helpers.py", "common.py"}
+    for py_file in SRC_DIR.rglob("*.py"):
+        assert py_file.name not in forbidden_names, (
+            f"Single-responsibility rule violated: {py_file} uses catch-all filename."
+        )
