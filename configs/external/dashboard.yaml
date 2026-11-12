@@ -21,7 +21,7 @@ comparison_panel:
     - "time_total"
     - "peak_memory_mb"
   score_as_percent: true
-  max_datasets_shown: 8
+  max_datasets_shown: 10
 
 theme:
   borders:
