@@ -3,7 +3,7 @@ preset_name: "quick_smoke"
 description: "Rapid end-to-end check on 2 small Classical datasets with minimal folds and seeds."
 
 scenario_config: "scenario/rq1_effectiveness.yaml"
-data_config: "data/classical_selected_19.yaml"
+data_config: "adbench/classical_selected_19.yaml"
 model_configs:
   - "model/sff_od.yaml"
   - "model/classical_baselines.yaml"

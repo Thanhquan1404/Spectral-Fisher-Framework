@@ -5,7 +5,7 @@ description: "Declarative manifest binding scenario, data pool, and model groups
 runs:
   rq1_selected_19:
     scenario_config: "scenario/rq1_effectiveness.yaml"
-    data_config: "data/classical_selected_19.yaml"
+    data_config: "adbench/classical_selected_19.yaml"
     model_configs:
       - "model/sff_od.yaml"
       - "model/spectral_baselines.yaml"
@@ -14,7 +14,7 @@ runs:
 
   rq1_all_47:
     scenario_config: "scenario/rq1_effectiveness.yaml"
-    data_config: "data/classical_all_47.yaml"
+    data_config: "adbench/classical_all_47.yaml"
     model_configs:
       - "model/sff_od.yaml"
       - "model/spectral_baselines.yaml"
@@ -23,7 +23,7 @@ runs:
 
   rq2_robustness:
     scenario_config: "scenario/rq2_robustness.yaml"
-    data_config: "data/classical_selected_19.yaml"
+    data_config: "adbench/classical_selected_19.yaml"
     model_configs:
       - "model/sff_od.yaml"
       - "model/spectral_baselines.yaml"
@@ -32,7 +32,7 @@ runs:
 
   rq3_synthetic:
     scenario_config: "scenario/rq3_synthetic.yaml"
-    data_config: "data/synthetic.yaml"
+    data_config: "adbench/synthetic.yaml"
     model_configs:
       - "model/sff_od.yaml"
       - "model/spectral_baselines.yaml"
@@ -41,7 +41,7 @@ runs:
 
   rq4_scalability:
     scenario_config: "scenario/rq4_scalability.yaml"
-    data_config: "data/scalability_donors.yaml"
+    data_config: "adbench/scalability_donors.yaml"
     model_configs:
       - "model/sff_od.yaml"
       - "model/spectral_baselines.yaml"
@@ -50,14 +50,14 @@ runs:
 
   rq5_ablation_viz:
     scenario_config: "scenario/rq5_ablation_viz.yaml"
-    data_config: "data/classical_all_47.yaml"
+    data_config: "adbench/classical_all_47.yaml"
     model_configs:
       - "model/sff_od.yaml"
       - "model/metric_ablation.yaml"
 
   rq6_metric_ablation:
     scenario_config: "scenario/rq6_metric_ablation.yaml"
-    data_config: "data/classical_selected_19.yaml"
+    data_config: "adbench/classical_selected_19.yaml"
     model_configs:
       - "model/sff_od.yaml"
       - "model/metric_ablation.yaml"

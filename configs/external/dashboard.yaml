@@ -1,0 +1,54 @@
+# Channel 2 Live Rich Dashboard configuration.
+# Controls comparison panel metrics, ranking metric, two-line row limits, and Rich color theme.
+
+runtime:
+  refresh_hz: 4.0
+  stale_after_sec: 15.0
+
+comparison_panel:
+  title: "SFF_OD vs. Highest Baseline Comparison"
+  # Metric key used to pick the highest-scoring baseline detector per dataset.
+  ranking_metric: "aucpr"
+  # Ordered columns rendered in the stacked 2-line comparison table:
+  # Supported keys (matching evaluate_model & result files):
+  #   aucpr, aucroc, accuracy, mcc, f1, precision, recall,
+  #   time_train, time_test, time_total, peak_memory_mb, memory_delta_mb
+  visible_metrics:
+    - "aucpr"
+    - "aucroc"
+    - "mcc"
+    - "f1"
+    - "time_total"
+    - "peak_memory_mb"
+  score_as_percent: true
+  max_datasets_shown: 8
+
+theme:
+  borders:
+    waiting: "gold1"
+    setup: "deep_sky_blue2"
+    progress: "dodger_blue2"
+    happening_now: "medium_purple2"
+    comparison: "spring_green3"
+  lifecycle_badges:
+    WAITING: "bold gold1"
+    INITIALIZING: "bold deep_sky_blue2"
+    RUNNING: "bold black on turquoise2"
+    STALE: "bold black on gold1"
+    COMPLETED: "bold black on spring_green3"
+    FAILED: "bold white on orange_red1"
+    INTERRUPTED: "bold black on orange_red1"
+  accents:
+    header_key: "bold turquoise2"
+    dataset_active: "bold deep_sky_blue1"
+    model_active: "bold gold1"
+    phase_active: "bold spring_green3"
+    progress_bar: "turquoise2"
+    progress_bar_done: "spring_green3"
+    model_bar_ok: "spring_green3"
+    model_bar_warn: "gold1"
+    sff_od_label: "bold bright_cyan"
+    baseline_label: "bold gold1"
+    win_metric: "bold spring_green3"
+    lose_metric: "bold orange_red1"
+    tie_metric: "turquoise2"

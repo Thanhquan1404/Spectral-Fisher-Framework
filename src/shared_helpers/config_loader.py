@@ -199,7 +199,7 @@ def load_experiment_bundle(
     )
     data_raw = deep_merge_dicts(
         load_yaml_file(_resolve_config_path(root, resolved_data_ref)),
-        overrides.get("data", {}),
+        overrides.get("adbench", overrides.get("data", {})),
     )
     scenario_raw = deep_merge_dicts(
         load_yaml_file(_resolve_config_path(root, resolved_scenario_ref)),

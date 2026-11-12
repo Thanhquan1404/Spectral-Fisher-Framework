@@ -9,7 +9,7 @@ All experiment protocols, datasets, models, hardware profiles, and HPO settings 
 ```text
 configs/
 ├── default.yaml                          # Global hardware profiles, CV/seed/threshold protocol, paths, monitoring
-├── data/
+├── adbench/
 │   ├── classical_selected_19.yaml        # 19 primary ADBench Classical tabular datasets (Table 1, RQ1-RQ4, RQ6)
 │   ├── classical_all_47.yaml             # All 47 ADBench Classical tabular datasets (Table S1 & RQ5)
 │   ├── scalability_donors.yaml           # 11_donors scaling ladder from 10k to 500k samples (RQ4)
@@ -32,6 +32,8 @@ configs/
 ├── hpo/
 │   ├── default_hpo.yaml                  # Isolated 60/20/20 HPO protocol writing to outputs/hpo/
 │   └── spaces/                           # Hyperparameter search spaces (sff_od, classical_baselines, deep_baselines)
+├── external/
+│   └── dashboard.yaml                    # Channel 2 Rich dashboard theme colors, comparison metrics & limits
 └── experiment/
     ├── quick_smoke.yaml                  # Minimal 2-dataset smoke preset for rapid validation
     ├── deep_baselines_gpu.yaml           # GPU-accelerated deep baseline preset
@@ -45,7 +47,7 @@ configs/
 When `src/shared_helpers/config_loader.py` resolves a benchmark run, values merge from lowest to highest priority:
 
 1. **`configs/default.yaml`** (baseline hardware, protocol, paths, monitoring)
-2. **Selected leaf configs** (`configs/data/<pool>.yaml`, `configs/model/<group>.yaml`, `configs/scenario/<rq>.yaml`)
+2. **Selected leaf configs** (`configs/adbench/<pool>.yaml`, `configs/model/<group>.yaml`, `configs/scenario/<rq>.yaml`)
 3. **`configs/experiment/<preset>.yaml`** (`overrides` block for `protocol`, `hardware`, `data`, or `scenario`)
 4. **Runtime / Environment overrides** (e.g., `SFF_HARDWARE_PROFILE=nvidia_cuda` or explicit function/CLI arguments)
 
@@ -73,7 +75,7 @@ When `src/shared_helpers/config_loader.py` resolves a benchmark run, values merg
 | `paths` | `data_root`, `models_dir`, `outputs_experiments_dir`, `outputs_hpo_dir`, `logs_dir` | Relative workspace directories (`data_root: "adbench"`). |
 | `monitoring` | `progress_state_filename`, `refresh_hz`, `log_level` | Two-terminal structured logger + Rich TUI refresh controls. |
 
-### 2. `configs/data/*.yaml`
+### 2. `configs/adbench/*.yaml`
 
 Every data pool shares the same top-level structure:
 - `pool_name`: Logical identifier (`classical_selected_19`, `classical_all_47`, etc.).
