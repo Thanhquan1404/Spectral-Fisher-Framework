@@ -10,7 +10,7 @@ from typing import Union, Optional
 from sklearn.metrics.pairwise import rbf_kernel
 from sklearn.utils import check_random_state
 
-from domain.base_detector import BaseAnomalyDetector
+from ._base import StandaloneDetectorBase
 
 
 def _make_proxy_point(
@@ -53,7 +53,7 @@ def _nullspace_via_svd(A: np.ndarray, rcond: float = 1e-12) -> np.ndarray:
     return ns
 
 
-class KNFST_Adapter(BaseAnomalyDetector):
+class KNFST_Adapter(StandaloneDetectorBase):
     """Kernel Null Space Method for Anomaly Detection."""
 
     def __init__(

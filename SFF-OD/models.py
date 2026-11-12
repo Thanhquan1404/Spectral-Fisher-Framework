@@ -13,7 +13,6 @@ import numpy as np
 from scipy import sparse
 from scipy.linalg import eigh
 from sklearn.neighbors import NearestNeighbors
-from sklearn.preprocessing import StandardScaler
 
 from .W_matrix import construct_W
 
@@ -59,7 +58,6 @@ class SFF_OD:
         self.theta: np.ndarray | None = None
         self.threshold: float | None = None
         self.nn_model: NearestNeighbors | None = None
-        self.scaler = StandardScaler()
 
     def _compute_manifold_matrices(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -68,7 +66,7 @@ class SFF_OD:
         Parameters
         ----------
         X : ndarray of shape (n_samples, n_features)
-            Scaled input data matrix.
+            Preprocessed input data matrix.
 
         Returns
         -------
@@ -145,24 +143,25 @@ class SFF_OD:
 
     def fit(self, X_train: np.ndarray) -> "SFF_OD":
         """
-        Fit SFF-OD to the training data.
+        Fit SFF-OD to preprocessed training data.
 
         Parameters
         ----------
         X_train : ndarray of shape (n_samples, n_features)
-            Training data. Assumed to be clean and mostly consisting of normal instances.
+            Training data already cleaned and scaled by the external preprocessing pipeline.
+            Assumed to consist cleanly of normal instances.
 
         Returns
         -------
         self : SFF_OD
             Fitted estimator instance.
         """
-        X_scaled = self.scaler.fit_transform(X_train)
+        X_arr = np.asarray(X_train, dtype=np.float64)
 
-        S_int, S_glob = self._compute_manifold_matrices(X_scaled)
+        S_int, S_glob = self._compute_manifold_matrices(X_arr)
         self.theta = self._compute_projection_matrix(S_int, S_glob)
 
-        projected_train = self.transform(X_train)
+        projected_train = self.transform(X_arr)
 
         # Initialize the Nearest Neighbors indexing model on the subspace coordinates
         k_eff = min(self.k_neighbors, len(projected_train))
@@ -205,8 +204,8 @@ class SFF_OD:
         """
         if self.theta is None:
             raise RuntimeError("Model is not fitted. Please call fit() before transform().")
-        X_scaled = self.scaler.transform(X)
-        return X_scaled @ self.theta
+        X_arr = np.asarray(X, dtype=np.float64)
+        return X_arr @ self.theta
 
     def decision_function(self, X: np.ndarray) -> np.ndarray:
         """

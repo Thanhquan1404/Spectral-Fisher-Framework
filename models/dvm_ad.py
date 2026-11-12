@@ -7,7 +7,7 @@ fit, decision_function, and predict methods.
 
 from __future__ import annotations
 import numpy as np
-from domain.base_detector import BaseAnomalyDetector
+from ._base import StandaloneDetectorBase
 
 try:
     import faiss
@@ -16,7 +16,7 @@ except Exception:
     FAISS_AVAILABLE = False
 
 
-class DVM_AD_Adapter(BaseAnomalyDetector):
+class DVM_AD_Adapter(StandaloneDetectorBase):
     """
     Dual-Vector Model for Outlier Detection (DVM-AD).
     """

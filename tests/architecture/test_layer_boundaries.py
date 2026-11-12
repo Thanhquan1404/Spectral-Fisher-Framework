@@ -80,3 +80,27 @@ def test_no_catch_all_utility_modules_in_src() -> None:
         assert py_file.name not in forbidden_names, (
             f"Single-responsibility rule violated: {py_file} uses catch-all filename."
         )
+
+
+def test_external_models_folder_rules_and_decoupling() -> None:
+    models_dir = REPO_ROOT / "models"
+    sff_dir = REPO_ROOT / "SFF-OD"
+    assert models_dir.is_dir()
+
+    # Strictly no YAML configs or checkpoints directory/files inside /models
+    yaml_files = list(models_dir.rglob("*.yaml")) + list(models_dir.rglob("*.yml"))
+    assert not yaml_files, f"Prohibited YAML files found in /models: {yaml_files}"
+    checkpoint_artifacts = [
+        p
+        for p in models_dir.rglob("*")
+        if p.name == "checkpoints" or p.suffix in {".pt", ".pth", ".ckpt", ".pkl", ".joblib"}
+    ]
+    assert not checkpoint_artifacts, f"Prohibited checkpoint artifacts in /models: {checkpoint_artifacts}"
+
+    # External model definitions must never depend on src/
+    for folder in (models_dir, sff_dir):
+        for py_file in folder.rglob("*.py"):
+            for mod in _collect_imported_modules(py_file):
+                assert not mod.startswith(("src", "domain.")), (
+                    f"External model {py_file} must not import src/ or legacy domain: {mod!r}"
+                )

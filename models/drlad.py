@@ -13,7 +13,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.utils.data import DataLoader, Dataset
 
-from domain.base_detector import BaseAnomalyDetector
+from ._base import StandaloneDetectorBase
 
 
 class _TorchDataset(Dataset):
@@ -98,7 +98,7 @@ class _DRLADNetwork(nn.Module):
         return mse.sum(dim=1)
 
 
-class DRLAD_Adapter(BaseAnomalyDetector):
+class DRLAD_Adapter(StandaloneDetectorBase):
     """Scikit-learn compatible wrapper for DRLAD."""
 
     def __init__(

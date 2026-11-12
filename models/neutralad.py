@@ -13,7 +13,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.utils.data import DataLoader, Dataset
 
-from domain.base_detector import BaseAnomalyDetector
+from ._base import StandaloneDetectorBase
 
 
 class _TorchDataset(Dataset):
@@ -102,7 +102,7 @@ class _NeuTraLADNetwork(nn.Module):
         return (-torch.log(scores_v + 1e-10)).sum(dim=1)
 
 
-class NeuTraLAD_Adapter(BaseAnomalyDetector):
+class NeuTraLAD_Adapter(StandaloneDetectorBase):
     """Scikit-learn compatible wrapper for NeuTraL-AD."""
 
     def __init__(

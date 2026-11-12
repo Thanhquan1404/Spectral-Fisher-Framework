@@ -1,6 +1,6 @@
 # Proposed model configuration: Spectral Fisher Framework for Outlier Detection (SFF_OD).
-# Note: External leakage-free fold scaling is applied by the data pipeline; adapters
-# keep internal scaling disabled when wrapped by the Clean Architecture evaluation pipeline.
+# Note: External leakage-free fold scaling is applied by src/ preprocessing; SFF-OD/models.py
+# consumes pre-scaled features directly without an internal duplicate scaler.
 group: "sff_od"
 
 models:
