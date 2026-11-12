@@ -1,0 +1,15 @@
+# Hardware-aware preset for GPU-accelerated deep anomaly detector benchmarks.
+preset_name: "deep_baselines_gpu"
+description: "Runs SFF_OD alongside GPU-accelerated deep baselines on the 19-dataset benchmark."
+
+scenario_config: "scenario/rq1_effectiveness.yaml"
+data_config: "data/classical_selected_19.yaml"
+model_configs:
+  - "model/sff_od.yaml"
+  - "model/deep_baselines.yaml"
+
+overrides:
+  hardware:
+    active_profile: "nvidia_cuda"
+  protocol:
+    stochastic_seeds: [42, 43, 44]

@@ -1,0 +1,23 @@
+# Isolated HPO search space for SFF_OD.
+group: "sff_od"
+
+search_spaces:
+  SFF_OD:
+    k_neighbors:
+      type: "int"
+      low: 2
+      high: 20
+      step: 1
+    gamma:
+      type: "float"
+      low: 1.0e-5
+      high: 1.0e-1
+      log: true
+    metric:
+      type: "categorical"
+      choices: ["binary", "heat", "cosine"]
+    min_eigenvalue:
+      type: "float"
+      low: 1.0e-8
+      high: 1.0e-4
+      log: true

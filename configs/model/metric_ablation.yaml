@@ -1,0 +1,41 @@
+# Metric ablation (RQ6) and No-Graph LDA ablation (RQ5.2) detectors.
+group: "metric_ablation"
+
+models:
+  1NN_Euclidean:
+    family: "ablation"
+    adapter: "nn_euclidean"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      n_neighbors: 1
+      metric: "euclidean"
+
+  1NN_Covariance:
+    family: "ablation"
+    adapter: "nn_covariance"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      n_neighbors: 1
+      regularization: 1.0e-3
+
+  1NN_GlobalScatter:
+    family: "ablation"
+    adapter: "nn_global_scatter"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      n_neighbors: 1
+      gamma: 1.0e-3
+
+  LDA_NoGraph:
+    family: "ablation"
+    adapter: "sff_od_nograph"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      min_eigenvalue: 1.0e-6
+      gamma: 1.0e-3
+      metric: "identity"
+      contamination: 0.01

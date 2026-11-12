@@ -1,0 +1,17 @@
+# Proposed model configuration: Spectral Fisher Framework for Outlier Detection (SFF_OD).
+# Note: External leakage-free fold scaling is applied by the data pipeline; adapters
+# keep internal scaling disabled when wrapped by the Clean Architecture evaluation pipeline.
+group: "sff_od"
+
+models:
+  SFF_OD:
+    family: "spectral"
+    adapter: "sff_od"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      k_neighbors: 10
+      min_eigenvalue: 1.0e-6
+      gamma: 1.0e-3
+      metric: "binary"
+      contamination: 0.01

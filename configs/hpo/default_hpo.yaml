@@ -1,0 +1,26 @@
+# Strictly isolated Hyperparameter Optimization (HPO) configuration.
+# Uses a 60/20/20 train/val/test split and writes exclusively to outputs/hpo/
+# to prevent validation leakage into main RQ1..RQ6 benchmark results.
+
+isolated: true
+study_prefix: "sff_od_hpo"
+output_dir: "outputs/hpo"
+search_spaces_dir: "configs/hpo/spaces"
+
+split:
+  train_ratio: 0.60
+  val_ratio: 0.20
+  test_ratio: 0.20
+  stratified: true
+  random_state: 42
+
+objective:
+  primary_metric: "pr_auc"
+  fallback_metric: "f1"
+  direction: "maximize"
+
+study:
+  sampler: "tpe"
+  n_trials: 30
+  timeout_sec: null
+  n_jobs: 1

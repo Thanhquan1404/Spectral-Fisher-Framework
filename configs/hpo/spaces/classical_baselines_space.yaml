@@ -1,0 +1,42 @@
+# Isolated HPO search spaces for classical PyOD baselines.
+group: "classical_baselines"
+
+search_spaces:
+  KNN:
+    n_neighbors:
+      type: "int"
+      low: 1
+      high: 30
+      step: 1
+    method:
+      type: "categorical"
+      choices: ["largest", "mean", "median"]
+
+  OCSVM:
+    nu:
+      type: "float"
+      low: 0.05
+      high: 0.50
+      log: false
+    kernel:
+      type: "categorical"
+      choices: ["rbf", "linear", "poly"]
+
+  IForest:
+    n_estimators:
+      type: "int"
+      low: 50
+      high: 300
+      step: 50
+    max_samples:
+      type: "float"
+      low: 0.2
+      high: 1.0
+      log: false
+
+  LOF:
+    n_neighbors:
+      type: "int"
+      low: 5
+      high: 50
+      step: 5

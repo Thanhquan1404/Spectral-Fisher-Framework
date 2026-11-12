@@ -1,0 +1,20 @@
+# Fast 2-dataset sanity preset for local development or CI smoke verification.
+preset_name: "quick_smoke"
+description: "Rapid end-to-end check on 2 small Classical datasets with minimal folds and seeds."
+
+scenario_config: "scenario/rq1_effectiveness.yaml"
+data_config: "data/classical_selected_19.yaml"
+model_configs:
+  - "model/sff_od.yaml"
+  - "model/classical_baselines.yaml"
+
+overrides:
+  protocol:
+    n_splits: 2
+    stochastic_seeds: [42]
+    timing_repeats: 1
+  data:
+    selected_datasets:
+      - "2_annthyroid"
+      - "14_glass"
+    max_samples: 2000

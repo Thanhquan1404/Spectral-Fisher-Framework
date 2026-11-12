@@ -1,0 +1,17 @@
+# RQ3: Controlled evaluation across ADBench synthetic outlier archetypes.
+scenario_name: "rq3_synthetic"
+rq_id: "RQ3"
+description: "Diagnose detector behavior across Global, Cluster, Local, and Dependency outlier mechanisms."
+
+metrics:
+  - "roc_auc"
+  - "pr_auc"
+  - "f1"
+
+options:
+  archetypes:
+    - "global"
+    - "cluster"
+    - "local"
+    - "dependency"
+  save_radar_plots: true

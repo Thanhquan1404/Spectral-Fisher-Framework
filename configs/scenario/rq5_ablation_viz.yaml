@@ -1,0 +1,26 @@
+# RQ5: Spectral component ablation & mechanism visualization.
+scenario_name: "rq5_ablation_viz"
+rq_id: "RQ5"
+description: "Analyze k_neighbors sensitivity, graph weighting schemes vs LDA_NoGraph, fixed vs adaptive gamma, and embeddings."
+
+metrics:
+  - "roc_auc"
+  - "pr_auc"
+  - "f1"
+
+options:
+  k_neighbors_sweep: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  weight_schemes:
+    - "binary"
+    - "heat"
+    - "cosine"
+    - "identity"
+  include_lda_nograph: true
+  gamma_modes:
+    - "fixed"
+    - "adaptive"
+  fixed_gamma_values: [1.0e-4, 1.0e-3, 1.0e-2, 1.0e-1]
+  visualizations:
+    tsne: true
+    log_score_histograms: true
+    eigenvalue_spectrum: true

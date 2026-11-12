@@ -1,0 +1,63 @@
+# Master paper reproduction suite covering RQ1 through RQ6.
+preset_name: "paper_rq1_to_rq6"
+description: "Declarative manifest binding scenario, data pool, and model groups for all paper experiments."
+
+runs:
+  rq1_selected_19:
+    scenario_config: "scenario/rq1_effectiveness.yaml"
+    data_config: "data/classical_selected_19.yaml"
+    model_configs:
+      - "model/sff_od.yaml"
+      - "model/spectral_baselines.yaml"
+      - "model/classical_baselines.yaml"
+      - "model/deep_baselines.yaml"
+
+  rq1_all_47:
+    scenario_config: "scenario/rq1_effectiveness.yaml"
+    data_config: "data/classical_all_47.yaml"
+    model_configs:
+      - "model/sff_od.yaml"
+      - "model/spectral_baselines.yaml"
+      - "model/classical_baselines.yaml"
+      - "model/deep_baselines.yaml"
+
+  rq2_robustness:
+    scenario_config: "scenario/rq2_robustness.yaml"
+    data_config: "data/classical_selected_19.yaml"
+    model_configs:
+      - "model/sff_od.yaml"
+      - "model/spectral_baselines.yaml"
+      - "model/classical_baselines.yaml"
+      - "model/deep_baselines.yaml"
+
+  rq3_synthetic:
+    scenario_config: "scenario/rq3_synthetic.yaml"
+    data_config: "data/synthetic.yaml"
+    model_configs:
+      - "model/sff_od.yaml"
+      - "model/spectral_baselines.yaml"
+      - "model/classical_baselines.yaml"
+      - "model/deep_baselines.yaml"
+
+  rq4_scalability:
+    scenario_config: "scenario/rq4_scalability.yaml"
+    data_config: "data/scalability_donors.yaml"
+    model_configs:
+      - "model/sff_od.yaml"
+      - "model/spectral_baselines.yaml"
+      - "model/classical_baselines.yaml"
+      - "model/deep_baselines.yaml"
+
+  rq5_ablation_viz:
+    scenario_config: "scenario/rq5_ablation_viz.yaml"
+    data_config: "data/classical_all_47.yaml"
+    model_configs:
+      - "model/sff_od.yaml"
+      - "model/metric_ablation.yaml"
+
+  rq6_metric_ablation:
+    scenario_config: "scenario/rq6_metric_ablation.yaml"
+    data_config: "data/classical_selected_19.yaml"
+    model_configs:
+      - "model/sff_od.yaml"
+      - "model/metric_ablation.yaml"

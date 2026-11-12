@@ -1,0 +1,79 @@
+# Isolated HPO search spaces for deep learning baselines.
+group: "deep_baselines"
+
+search_spaces:
+  DRLAD:
+    lr:
+      type: "float"
+      low: 1.0e-4
+      high: 5.0e-3
+      log: true
+    hidden_dim:
+      type: "categorical"
+      choices: [64, 128, 256]
+    basis_vector_num:
+      type: "int"
+      low: 3
+      high: 12
+      step: 1
+
+  NeuTraL_AD:
+    lr:
+      type: "float"
+      low: 1.0e-4
+      high: 5.0e-3
+      log: true
+    n_transforms:
+      type: "int"
+      low: 2
+      high: 8
+      step: 1
+    temperature:
+      type: "float"
+      low: 0.03
+      high: 0.20
+      log: false
+
+  DeepSVDD:
+    lr:
+      type: "float"
+      low: 1.0e-4
+      high: 5.0e-3
+      log: true
+    batch_size:
+      type: "categorical"
+      choices: [32, 64, 128, 256]
+
+  AutoEncoder:
+    lr:
+      type: "float"
+      low: 1.0e-4
+      high: 5.0e-3
+      log: true
+    batch_size:
+      type: "categorical"
+      choices: [32, 64, 128, 256]
+
+  LUNAR:
+    lr:
+      type: "float"
+      low: 1.0e-4
+      high: 5.0e-3
+      log: true
+    n_neighbours:
+      type: "int"
+      low: 3
+      high: 15
+      step: 2
+
+  DIF:
+    n_ensemble:
+      type: "int"
+      low: 20
+      high: 80
+      step: 10
+    n_estimators:
+      type: "int"
+      low: 4
+      high: 10
+      step: 2

@@ -1,0 +1,28 @@
+# RQ4: Runtime & memory scalability across multi-run latency and 11_donors sample ladder.
+scenario_name: "rq4_scalability"
+rq_id: "RQ4"
+description: "Measure train/inference latency across 19 datasets and sample-size scaling up to N=500k on 11_donors."
+
+metrics:
+  - "train_time_sec"
+  - "inference_time_sec"
+  - "peak_rss_mb"
+  - "roc_auc"
+  - "pr_auc"
+
+options:
+  timing_repeats: 5
+  track_memory_mb: true
+  warmup_runs: 1
+  donors_subset_sizes:
+    - 10000
+    - 50000
+    - 100000
+    - 150000
+    - 200000
+    - 250000
+    - 300000
+    - 350000
+    - 400000
+    - 450000
+    - 500000

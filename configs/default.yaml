@@ -1,0 +1,72 @@
+# Global defaults for SFF-OD experiments and observability.
+# Overrides flow in order: default.yaml -> data/model/scenario -> experiment preset -> runtime args.
+
+hardware:
+  # Supported values: "auto", "cpu_only", "apple_silicon_mps", "nvidia_cuda"
+  # Can also be overridden via environment variable SFF_HARDWARE_PROFILE.
+  active_profile: "auto"
+  # Spectral and classical detectors (SFF_OD, DVM_AD, KNFST, PyOD classicals) stay on CPU
+  # even when deep learning detectors use CUDA or MPS.
+  classical_models_force_cpu: true
+
+  profiles:
+    cpu_only:
+      device: "cpu"
+      num_workers: 4
+      vram_limit_gb: null
+      amp_enabled: false
+      max_deep_batch_size: 256
+      pin_memory: false
+      clear_cuda_cache_per_fold: false
+      mps_fallback_to_cpu: false
+
+    apple_silicon_mps:
+      device: "mps"
+      num_workers: 4
+      vram_limit_gb: null
+      amp_enabled: false
+      max_deep_batch_size: 128
+      pin_memory: false
+      clear_cuda_cache_per_fold: false
+      mps_fallback_to_cpu: true
+
+    nvidia_cuda:
+      device: "cuda:0"
+      num_workers: 4
+      vram_limit_gb: 8.0
+      amp_enabled: true
+      max_deep_batch_size: 256
+      pin_memory: true
+      clear_cuda_cache_per_fold: true
+      mps_fallback_to_cpu: false
+
+protocol:
+  n_splits: 5
+  stratified: true
+  base_seed: 42
+  stochastic_seeds: [42, 43, 44, 45, 46]
+  timing_repeats: 5
+  calibration_nu: 0.1
+  threshold_mode: "quantile"
+  preprocessing:
+    scaler: "StandardScaler"
+    fit_on_train_only: true
+    available_scalers:
+      - "StandardScaler"
+      - "MinMaxScaler"
+      - "RobustScaler"
+      - "Normalizer"
+      - "QuantileTransformer"
+      - "MaxAbsScaler"
+
+paths:
+  data_root: "adbench"
+  models_dir: "models"
+  outputs_experiments_dir: "outputs/experiments"
+  outputs_hpo_dir: "outputs/hpo"
+  logs_dir: "logs"
+
+monitoring:
+  progress_state_filename: "progress_state.json"
+  refresh_hz: 4.0
+  log_level: "INFO"

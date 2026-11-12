@@ -1,0 +1,17 @@
+# RQ6: Direct 1-NN metric ablation under irrelevant feature injection.
+scenario_name: "rq6_metric_ablation"
+rq_id: "RQ6"
+description: "Isolate the SFF_OD Fisher metric gain over Euclidean, global covariance, and global scatter 1-NN baselines."
+
+metrics:
+  - "roc_auc"
+  - "pr_auc"
+  - "f1"
+
+options:
+  irrelevant_feature_ratios: [0.0, 0.10, 0.25, 0.50]
+  metric_models:
+    - "1NN_Euclidean"
+    - "1NN_Covariance"
+    - "1NN_GlobalScatter"
+    - "SFF_OD"

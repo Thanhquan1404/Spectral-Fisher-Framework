@@ -1,0 +1,20 @@
+# RQ2: Robustness & invariance evaluation under feature noise, duplicates, and label contamination.
+scenario_name: "rq2_robustness"
+rq_id: "RQ2"
+description: "Evaluate detector stability across irrelevant features, duplicated test features, and training label flips."
+
+metrics:
+  - "roc_auc"
+  - "pr_auc"
+  - "f1"
+
+stressors:
+  irrelevant_features:
+    enabled: true
+    ratios: [0.0, 0.01, 0.05, 0.10, 0.25, 0.50]
+  duplicate_features:
+    enabled: true
+    factors: [1, 2, 3, 4, 5, 6]
+  label_contamination:
+    enabled: true
+    ratios: [0.0, 0.01, 0.05, 0.10, 0.25, 0.50]

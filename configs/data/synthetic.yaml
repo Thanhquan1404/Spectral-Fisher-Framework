@@ -1,0 +1,24 @@
+# RQ3 synthetic outlier taxonomy datasets (4 ADBench outlier archetypes).
+pool_name: "synthetic"
+subdir: "Synthetic_datasets"
+enabled: true
+max_samples: null
+selected_datasets: []
+subset_sizes: []
+
+datasets:
+  - "global_outliers_datasets"
+  - "cluster_outliers_datasets"
+  - "local_outliers_datasets"
+  - "dependency_outliers_datasets"
+
+generation:
+  archetypes:
+    - "global"
+    - "cluster"
+    - "local"
+    - "dependency"
+  n_samples: 1000
+  n_features: 10
+  contamination: 0.05
+  seed: 42

@@ -1,0 +1,19 @@
+# RQ1: Effectiveness benchmark across 19 selected and 47 full ADBench Classical datasets.
+scenario_name: "rq1_effectiveness"
+rq_id: "RQ1"
+description: "Compare SFF_OD against 15 baselines under leakage-free 5-fold CV and unified nu=0.1 thresholding."
+
+metrics:
+  - "roc_auc"
+  - "pr_auc"
+  - "f1"
+
+statistical_tests:
+  - "friedman"
+  - "nemenyi"
+  - "wilcoxon"
+
+options:
+  include_per_dataset_details: true
+  include_global_ranks: true
+  use_multi_seed_for_stochastic: true

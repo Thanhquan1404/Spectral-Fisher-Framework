@@ -1,0 +1,55 @@
+# Classical shallow baseline detectors (PyOD).
+group: "classical_baselines"
+
+models:
+  OCSVM:
+    family: "classical"
+    adapter: "pyod_ocsvm"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      kernel: "rbf"
+      nu: 0.5
+
+  KNN:
+    family: "classical"
+    adapter: "pyod_knn"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      n_neighbors: 5
+      method: "largest"
+
+  IForest:
+    family: "classical"
+    adapter: "pyod_iforest"
+    deterministic: false
+    device_policy: "cpu"
+    params:
+      n_estimators: 100
+      random_state: 42
+
+  LOF:
+    family: "classical"
+    adapter: "pyod_lof"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      n_neighbors: 20
+      novelty: true
+
+  ECOD:
+    family: "classical"
+    adapter: "pyod_ecod"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      n_jobs: 1
+
+  COPOD:
+    family: "classical"
+    adapter: "pyod_copod"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      n_jobs: 1

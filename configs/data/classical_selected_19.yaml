@@ -1,0 +1,28 @@
+# Primary Table 1 benchmark pool: 19 selected ADBench Classical datasets.
+pool_name: "classical_selected_19"
+subdir: "Classical"
+enabled: true
+max_samples: null
+selected_datasets: []
+subset_sizes: []
+
+datasets:
+  - "1_ALOI"
+  - "2_annthyroid"
+  - "6_cardio"
+  - "8_celeba"
+  - "9_census"
+  - "10_cover"
+  - "11_donors"
+  - "14_glass"
+  - "20_letter"
+  - "21_Lymphography"
+  - "23_mammography"
+  - "24_mnist"
+  - "27_PageBlocks"
+  - "32_shuttle"
+  - "36_speech"
+  - "37_Stamps"
+  - "38_thyroid"
+  - "40_vowels"
+  - "44_Wilt"

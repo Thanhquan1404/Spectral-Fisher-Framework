@@ -1,0 +1,78 @@
+# Deep learning baseline detectors.
+# device_policy: "profile" binds runtime device (CUDA / MPS / CPU), batch size cap, and AMP
+# from the resolved HardwareProfile in configs/default.yaml.
+group: "deep_baselines"
+
+models:
+  DRLAD:
+    family: "deep"
+    adapter: "drlad"
+    deterministic: false
+    device_policy: "profile"
+    params:
+      epochs: 50
+      batch_size: 64
+      lr: 0.001
+      hidden_dim: 128
+      basis_vector_num: 5
+      contamination: 0.01
+      device: "auto"
+      random_seed: 42
+
+  NeuTraL_AD:
+    family: "deep"
+    adapter: "neutral_ad"
+    deterministic: false
+    device_policy: "profile"
+    params:
+      epochs: 50
+      batch_size: 64
+      lr: 0.001
+      n_transforms: 4
+      temperature: 0.07
+      contamination: 0.01
+      device: "auto"
+
+  DeepSVDD:
+    family: "deep"
+    adapter: "pyod_deepsvdd"
+    deterministic: false
+    device_policy: "profile"
+    params:
+      epochs: 50
+      batch_size: 64
+      lr: 0.001
+      contamination: 0.1
+
+  AutoEncoder:
+    family: "deep"
+    adapter: "pyod_autoencoder"
+    deterministic: false
+    device_policy: "profile"
+    params:
+      epoch_num: 50
+      batch_size: 64
+      lr: 0.001
+      contamination: 0.1
+
+  LUNAR:
+    family: "deep"
+    adapter: "pyod_lunar"
+    deterministic: false
+    device_policy: "profile"
+    params:
+      n_neighbours: 5
+      lr: 0.001
+      n_epochs: 50
+      contamination: 0.1
+
+  DIF:
+    family: "deep"
+    adapter: "pyod_dif"
+    deterministic: false
+    device_policy: "profile"
+    params:
+      batch_size: 64
+      n_ensemble: 50
+      n_estimators: 6
+      contamination: 0.1

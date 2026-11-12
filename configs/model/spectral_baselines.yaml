@@ -1,0 +1,39 @@
+# Subspace & spectral baseline detectors.
+group: "spectral_baselines"
+
+models:
+  DVM_AD:
+    family: "spectral"
+    adapter: "dvm_ad"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      mode: "both"
+      eps: 0.1
+      artificial_mode: "max"
+      use_faiss: true
+      faiss_float32: true
+      chunk_size: 4096
+      contamination: 0.01
+
+  KNFST:
+    family: "spectral"
+    adapter: "knfst"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      gamma: "scale"
+      rcond: 1.0e-6
+      proxy_strategy: "max_corner"
+      proxy_margin: 0.1
+      max_train_size: 3000
+      random_state: 42
+      contamination: 0.01
+
+  PCA:
+    family: "spectral"
+    adapter: "pyod_pca"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      contamination: 0.1
