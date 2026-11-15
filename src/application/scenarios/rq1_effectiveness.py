@@ -311,10 +311,16 @@ class RQ1EffectivenessUseCase:
             )
 
         try:
+            n_features = int(
+                prepared.X_train_normal.shape[1]
+                if hasattr(prepared.X_train_normal, "shape")
+                else len(prepared.X_train_normal[0])
+            )
             detector = self.model_factory.create_detector(
                 spec,
                 hardware=bundle.hardware,
                 seed=seed,
+                params_override={"in_features": n_features, "n_features": n_features},
             )
             _, time_train, train_peak_mb, train_delta_mb = self.resource_tracker.measure_call(
                 lambda: detector.fit(prepared.X_train_normal)

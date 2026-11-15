@@ -86,6 +86,7 @@ def test_external_models_folder_rules_and_decoupling() -> None:
     models_dir = REPO_ROOT / "models"
     sff_dir = REPO_ROOT / "SFF-OD"
     assert models_dir.is_dir()
+    assert (models_dir / "sff_od.py").is_file(), "sff_od.py must be stored in models/"
 
     # Strictly no YAML configs or checkpoints directory/files inside /models
     yaml_files = list(models_dir.rglob("*.yaml")) + list(models_dir.rglob("*.yml"))
@@ -98,7 +99,11 @@ def test_external_models_folder_rules_and_decoupling() -> None:
     assert not checkpoint_artifacts, f"Prohibited checkpoint artifacts in /models: {checkpoint_artifacts}"
 
     # External model definitions must never depend on src/
-    for folder in (models_dir, sff_dir):
+    checked_folders = [models_dir]
+    if sff_dir.is_dir():
+        checked_folders.append(sff_dir)
+
+    for folder in checked_folders:
         for py_file in folder.rglob("*.py"):
             for mod in _collect_imported_modules(py_file):
                 assert not mod.startswith(("src", "domain.")), (

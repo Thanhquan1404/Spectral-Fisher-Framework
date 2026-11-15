@@ -1,4 +1,4 @@
-"""ModelPort adapter wrapping SFF_OD (and LDA_NoGraph) loaded from SFF-OD/models.py."""
+"""ModelPort adapter wrapping SFF_OD (and LDA_NoGraph) loaded from models/sff_od.py."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from src.domain.ports.model_ports import ModelPort
 
 
 class SffOdModelAdapter:
-    """Adapts SFF-OD/models.py::SFF_OD behind Domain ModelPort for RQ1-RQ5 execution."""
+    """Adapts models/sff_od.py::SFF_OD behind Domain ModelPort for RQ1-RQ5 execution."""
 
     def __init__(self, loaded: LoadedRawModel) -> None:
         self._loaded = loaded

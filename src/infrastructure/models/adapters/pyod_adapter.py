@@ -48,6 +48,11 @@ class PyOdModelAdapter:
     def fit(self, X_train: Any, y_train: Any | None = None) -> ModelPort:
         seed_runtime_generators(self._seed)
         X_arr = np.asarray(X_train, dtype=np.float64)
+        if hasattr(self._raw, "n_features") and getattr(self._raw, "n_features", None) != X_arr.shape[1]:
+            raw_cls = type(self._raw)
+            reinst_params = dict(self._loaded.resolved_params)
+            reinst_params["n_features"] = int(X_arr.shape[1])
+            self._raw = raw_cls(**reinst_params)
         self._raw.fit(X_arr)
         self._fitted = True
         return self

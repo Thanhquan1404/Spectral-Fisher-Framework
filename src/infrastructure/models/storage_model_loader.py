@@ -69,7 +69,7 @@ class StorageModelLoader:
         *,
         repo_root: str | Path | None = None,
         models_dir: str | Path = "models",
-        sff_od_dir: str | Path = "SFF-OD",
+        sff_od_dir: str | Path = "models",
     ) -> None:
         self._repo_root = Path(repo_root).resolve() if repo_root else _DEFAULT_REPO_ROOT
         raw_models = Path(models_dir)
@@ -90,9 +90,11 @@ class StorageModelLoader:
 
     def _load_target_class(self, source: ModelSourceSpec) -> type[Any]:
         if source.origin == "sff_od_core":
+            search_dir = self._models_dir if (self._models_dir / source.target).exists() else self._sff_od_dir
+            prefix = "_ext_models_storage" if search_dir == self._models_dir else "_ext_sff_od_core"
             return _load_symbol_from_directory_file(
-                "_ext_sff_od_core",
-                self._sff_od_dir,
+                prefix,
+                search_dir,
                 source.target,
                 source.symbol,
             )
