@@ -36,6 +36,13 @@ def test_hardware_profile_validation() -> None:
 
 
 def test_preprocessing_and_protocol_invariants() -> None:
+    # Default is float32
+    default_prep = PreprocessingConfig()
+    assert default_prep.float_precision == "float32"
+
+    with pytest.raises(ValueError, match="float_precision"):
+        PreprocessingConfig(float_precision="float16")
+
     with pytest.raises(ValueError, match="fit_on_train_only"):
         PreprocessingConfig(scaler="StandardScaler", fit_on_train_only=False)
 

@@ -24,6 +24,7 @@ from src.application.services.progress_tracker import (
 from src.external.logging.progress_monitor import TwoChannelProgressMonitor
 from src.external.logging.structured_logger import StructuredTerminalLogger
 from src.infrastructure.persistence.progress_snapshot_store import JsonProgressSnapshotStore
+from src.infrastructure.tracking.hardware_telemetry_tracker import HardwareTelemetryTracker
 from src.shared_helpers.config_loader import load_experiment_bundle
 from src.shared_helpers.dashboard_config_loader import load_dashboard_config
 
@@ -129,12 +130,21 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     rng = random.Random(bundle.protocol.base_seed)
+    hw_tracker = HardwareTelemetryTracker()
     tracker.start()
 
     try:
         for ds_idx, ds_name in enumerate(active_datasets, start=1):
             n_samples, n_features, outliers = _simulated_dataset_shape(
                 ds_name, bundle.data_pool.max_samples
+            )
+            tracker.update_hardware_telemetry(
+                hw_tracker.capture_telemetry(
+                    allocated_processors=2,
+                    policy_label="STANDARD_MAX_3",
+                    data_loading_rss_mb=2.4,
+                    model_runtime_rss_mb=0.0,
+                )
             )
             tracker.begin_dataset(
                 dataset_name=ds_name,
@@ -218,6 +228,14 @@ def main(argv: list[str] | None = None) -> int:
                             time_test=infer_s,
                             peak_memory_mb=ram_mb,
                             memory_delta_mb=delta_ram_mb,
+                        )
+                        tracker.update_hardware_telemetry(
+                            hw_tracker.capture_telemetry(
+                                allocated_processors=2,
+                                policy_label="STANDARD_MAX_3",
+                                data_loading_rss_mb=2.4,
+                                model_runtime_rss_mb=ram_mb,
+                            )
                         )
     except KeyboardInterrupt:
         tracker.finish(status="INTERRUPTED", error_summary="Interrupted by user (Ctrl+C)")

@@ -46,6 +46,7 @@ class PreprocessingConfig:
     scaler: str = "StandardScaler"
     fit_on_train_only: bool = True
     available_scalers: tuple[str, ...] = ("StandardScaler",)
+    float_precision: str = "float32"
 
     def __post_init__(self) -> None:
         if not self.fit_on_train_only:
@@ -53,6 +54,10 @@ class PreprocessingConfig:
         if self.available_scalers and self.scaler not in self.available_scalers:
             raise ValueError(
                 f"Scaler {self.scaler!r} not in available_scalers {self.available_scalers}."
+            )
+        if self.float_precision not in ("float32", "float64"):
+            raise ValueError(
+                f"Unsupported float_precision: {self.float_precision!r}. Expected 'float32' or 'float64'."
             )
 
 

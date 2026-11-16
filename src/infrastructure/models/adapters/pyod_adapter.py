@@ -47,7 +47,7 @@ class PyOdModelAdapter:
 
     def fit(self, X_train: Any, y_train: Any | None = None) -> ModelPort:
         seed_runtime_generators(self._seed)
-        X_arr = np.asarray(X_train, dtype=np.float64)
+        X_arr = np.asarray(X_train, dtype=np.float32)
         if hasattr(self._raw, "n_features") and getattr(self._raw, "n_features", None) != X_arr.shape[1]:
             raw_cls = type(self._raw)
             reinst_params = dict(self._loaded.resolved_params)
@@ -60,9 +60,9 @@ class PyOdModelAdapter:
     def decision_function(self, X: Any) -> np.ndarray:
         if not self._fitted:
             raise RuntimeError(f"Detector {self.model_name!r} must be fitted before scoring.")
-        X_arr = np.asarray(X, dtype=np.float64)
+        X_arr = np.asarray(X, dtype=np.float32)
         scores = self._raw.decision_function(X_arr)
-        return np.asarray(scores, dtype=np.float64).ravel()
+        return np.asarray(scores, dtype=np.float32).ravel()
 
     def training_scores(self, X_train: Any) -> np.ndarray:
         """Return PyOD in-sample decision_scores_ when available to avoid NN self-match."""
@@ -70,7 +70,7 @@ class PyOdModelAdapter:
             raise RuntimeError(f"Detector {self.model_name!r} must be fitted before scoring.")
         stored = getattr(self._raw, "decision_scores_", None)
         if stored is not None:
-            return np.asarray(stored, dtype=np.float64).ravel()
+            return np.asarray(stored, dtype=np.float32).ravel()
         return self.decision_function(X_train)
 
     def predict_scores(

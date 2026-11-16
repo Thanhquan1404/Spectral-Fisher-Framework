@@ -51,23 +51,28 @@ def test_adbench_loader_splitter_and_leakage_free_preprocessor() -> None:
     ds = repo.load_dataset("Classical", "14_glass", max_samples=None)
     assert ds.n_samples == 214
     assert ds.outlier_count == 9
+    assert ds.X.dtype == np.float32
+    assert ds.y.dtype == np.int32
 
     ds_cap = repo.load_dataset("Classical", "2_annthyroid", max_samples=500, seed=42)
     assert ds_cap.n_samples == 500
+    assert ds_cap.X.dtype == np.float32
 
     folds = splitter.split_stratified(ds.X, ds.y, n_splits=5, shuffle=True, seed=42)
     assert len(folds) == 5
 
     # Strict leakage-free check: fit scaler on train only; shifted test features must stay offset
-    X_train = np.array([[0.0, 5.0], [2.0, 5.0], [4.0, 5.0], [6.0, 5.0]], dtype=np.float64)
-    X_test = np.array([[100.0, 99.0], [102.0, 99.0]], dtype=np.float64)
+    X_train = np.array([[0.0, 5.0], [2.0, 5.0], [4.0, 5.0], [6.0, 5.0]], dtype=np.float32)
+    X_test = np.array([[100.0, 99.0], [102.0, 99.0]], dtype=np.float32)
     X_tr_scaled, X_te_scaled, dropped = prep.fit_transform_fold(
         X_train, X_test, scaler_name="StandardScaler", drop_constant=True
     )
     assert dropped == 1  # Constant second column (5.0) dropped based solely on X_train!
     assert X_tr_scaled.shape == (4, 1)
-    assert np.mean(X_tr_scaled) == pytest.approx(0.0, abs=1e-9)
-    assert np.std(X_tr_scaled) == pytest.approx(1.0, abs=1e-9)
+    assert X_tr_scaled.dtype == np.float32
+    assert X_te_scaled.dtype == np.float32
+    assert np.mean(X_tr_scaled) == pytest.approx(0.0, abs=1e-6)
+    assert np.std(X_tr_scaled) == pytest.approx(1.0, abs=1e-6)
     assert float(np.mean(X_te_scaled)) > 30.0
 
 

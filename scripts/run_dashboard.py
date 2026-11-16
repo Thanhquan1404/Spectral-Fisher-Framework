@@ -17,6 +17,7 @@ from rich.live import Live
 from src.external.dashboard.rich_dashboard import render_dashboard_frame
 from src.external.dashboard.state_reader import DashboardStateReader
 from src.infrastructure.persistence.progress_snapshot_store import JsonProgressSnapshotStore
+from src.infrastructure.tracking.hardware_telemetry_tracker import HardwareTelemetryTracker
 from src.shared_helpers.config_loader import load_yaml_file
 from src.shared_helpers.dashboard_config_loader import load_dashboard_config
 
@@ -78,11 +79,13 @@ def main(argv: list[str] | None = None) -> int:
     stale_after_sec = args.stale_sec if args.stale_sec is not None else dash_cfg.stale_after_sec
     poll_interval = 1.0 / max(refresh_hz, 0.5)
 
+    hw_tracker = HardwareTelemetryTracker()
     store = JsonProgressSnapshotStore(snapshot_path)
     reader = DashboardStateReader(
         snapshot_store=store,
         snapshot_location=snapshot_path,
         stale_after_sec=stale_after_sec,
+        hardware_tracker=hw_tracker,
     )
     console = Console()
 

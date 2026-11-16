@@ -378,3 +378,104 @@ def test_rq1_use_case_orchestration_and_failure_resilience(tmp_path: Path) -> No
     assert len(store.saved_payload["total"]) == 1
     assert reporting.figures_dir is not None and reporting.figures_dir.endswith("statistic/figures")
     assert monitor.finished_state is not None and monitor.finished_state.status == "COMPLETED"
+
+
+def test_adaptive_processor_policy_and_hardware_telemetry(tmp_path: Path) -> None:
+    import dataclasses
+    from src.domain.entities.hardware_exceptions import MemoryPressureExceededException
+    from src.domain.ports.hardware_telemetry_ports import HardwareTelemetryPort
+    from src.domain.entities.observability import HardwareTelemetry
+
+    class _MockHardwareTracker:
+        def __init__(self, should_trip: bool = False) -> None:
+            self.should_trip = should_trip
+            self.captured: list[HardwareTelemetry] = []
+
+        def capture_telemetry(self, *, allocated_processors: int, policy_label: str, data_loading_rss_mb: float = 0.0, model_runtime_rss_mb: float = 0.0) -> HardwareTelemetry:
+            t = HardwareTelemetry(
+                allocated_processors=allocated_processors,
+                policy_label=policy_label,
+                data_loading_rss_mb=data_loading_rss_mb,
+                model_runtime_rss_mb=model_runtime_rss_mb,
+            )
+            self.captured.append(t)
+            return t
+
+        def check_safety_tripwires(self, *, ram_limit_pct: float = 90.0, thermal_limit_c: float = 90.0) -> None:
+            if self.should_trip:
+                raise MemoryPressureExceededException("RAM >= 90%")
+
+    class _CustomFakeRepo:
+        def list_available_datasets(self, subdir: str) -> tuple[str, ...]:
+            return ("small_ds", "huge_ds")
+
+        def load_dataset(self, subdir: str, dataset_name: str, *, max_samples: int | None = None, seed: int = 42) -> LoadedDataset:
+            n_samples = 160000 if dataset_name == "huge_ds" else 100
+            n_features = 10
+            X = [[float(i), float(i * 2)] for i in range(10)]
+            y = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1]
+            return LoadedDataset(
+                name=dataset_name,
+                subdir=subdir,
+                X=X,
+                y=y,
+                n_samples=n_samples,
+                n_features=n_features,
+                outlier_count=2,
+            )
+
+    factory = _FakeModelFactory()
+    repo = _CustomFakeRepo()
+    bundle = _make_bundle(tmp_path)
+    bundle = dataclasses.replace(
+        bundle,
+        data_pool=DataPoolConfig(pool_name="toy", subdir="classical", datasets=("small_ds", "huge_ds")),
+        models={
+            "SFF_OD": ModelSpec(
+                name="SFF_OD",
+                group="spectral",
+                family="spectral",
+                adapter="sff_od",
+                deterministic=False,
+                device_policy="cpu",
+            )
+        },
+    )
+
+    hw_tracker = _MockHardwareTracker()
+    reporting = _FakeReporting()
+    use_case = RQ1EffectivenessUseCase(
+        data_repository=repo,
+        cv_splitter=_FakeSplitter(),
+        preprocessor=_FakePreprocessor(),
+        model_factory=factory,
+        resource_tracker=_FakeResourceTracker(),
+        metric_evaluator=_FakeMetricEvaluator(),
+        statistical_tester=_FakeStatAnalyzer(),
+        result_store=_FakePersistence(tmp_path / "outputs"),
+        reporting=reporting,
+        hardware_tracker=hw_tracker,
+    )
+
+    summary = use_case.execute(bundle, run_id="hw_test_001")
+    assert summary.succeeded_units > 0
+    # small_ds got STANDARD_MAX_3, huge_ds got CRITICAL_MAX_2
+    assert any(t.policy_label == "STANDARD_MAX_3" for t in hw_tracker.captured)
+    assert any(t.policy_label == "CRITICAL_MAX_2" for t in hw_tracker.captured)
+
+    # Test safety tripwire stops execution
+    tripping_tracker = _MockHardwareTracker(should_trip=True)
+    failing_use_case = RQ1EffectivenessUseCase(
+        data_repository=repo,
+        cv_splitter=_FakeSplitter(),
+        preprocessor=_FakePreprocessor(),
+        model_factory=factory,
+        resource_tracker=_FakeResourceTracker(),
+        metric_evaluator=_FakeMetricEvaluator(),
+        statistical_tester=_FakeStatAnalyzer(),
+        result_store=_FakePersistence(tmp_path / "outputs"),
+        reporting=reporting,
+        hardware_tracker=tripping_tracker,
+    )
+    with pytest.raises(MemoryPressureExceededException):
+        failing_use_case.execute(bundle, run_id="hw_fail_001", fail_fast=True)

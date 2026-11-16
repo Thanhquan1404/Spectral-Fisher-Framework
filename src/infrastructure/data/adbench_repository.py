@@ -43,8 +43,8 @@ class AdbenchDataRepository:
                 raise KeyError(
                     f"Dataset {dataset_path} missing 'X' or 'y' arrays (found: {list(data.keys())})."
                 )
-            X = np.asarray(data["X"], dtype=np.float64)
-            y = np.asarray(data["y"], dtype=np.int64).ravel()
+            X = np.asarray(data["X"], dtype=np.float32)
+            y = np.asarray(data["y"], dtype=np.int32).ravel()
 
         if X.ndim != 2:
             X = X.reshape(len(y), -1)
@@ -54,7 +54,7 @@ class AdbenchDataRepository:
             )
 
         X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
-        y = (y != 0).astype(np.int64)
+        y = (y != 0).astype(np.int32)
 
         if max_samples is not None and len(y) > max_samples:
             _, counts = np.unique(y, return_counts=True)

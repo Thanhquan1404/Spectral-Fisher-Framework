@@ -150,6 +150,11 @@ def test_dashboard_waiting_stale_and_running_comparison_frames(tmp_path: Path) -
     live_view = reader.read_view(now_utc=datetime(2026, 11, 12, 8, 0, 12, tzinfo=timezone.utc))
     assert live_view.lifecycle == "RUNNING"
     live_text = _render_to_text(live_view, config=dash_cfg)
+    assert "Hardware Telemetry & Resource Health" in live_text
+    assert "Processors" in live_text
+    assert "CPU Thermal" in live_text
+    assert "Memory RSS" in live_text
+    assert "System RAM" in live_text
     assert "Overall Progress & Success Rate" in live_text
     assert "Happening Right Now" in live_text
     assert "Model Loading" in live_text
@@ -273,3 +278,87 @@ def test_both_cli_scripts_execute_cleanly(tmp_path: Path) -> None:
     assert "Model Loading" in dash.stdout
     assert "AUCPR" in dash.stdout
     assert "RAM" in dash.stdout
+
+
+def test_dashboard_realtime_hardware_tracking(tmp_path: Path) -> None:
+    from src.domain.entities.observability import HardwareTelemetry
+
+    class _MockHwTracker:
+        def capture_telemetry(
+            self,
+            *,
+            allocated_processors: int,
+            policy_label: str,
+            data_loading_rss_mb: float = 0.0,
+            model_runtime_rss_mb: float = 0.0,
+        ) -> HardwareTelemetry:
+            return HardwareTelemetry(
+                cpu_temperature_c=81.4,
+                thermal_status="WARM",
+                is_throttled=False,
+                allocated_processors=allocated_processors,
+                max_allowed_processors=2,
+                policy_label=policy_label,
+                cpu_percent=33.5,
+                total_ram_gb=16.0,
+                used_ram_gb=8.2,
+                system_ram_percent=51.2,
+                is_memory_critical=False,
+                data_loading_rss_mb=data_loading_rss_mb,
+                model_runtime_rss_mb=model_runtime_rss_mb,
+            )
+
+        def query_cpu_temperature(self) -> tuple[float | None, bool, str]:
+            return 81.4, False, "WARM"
+
+        def check_safety_tripwires(
+            self, *, ram_limit_pct: float = 90.0, thermal_limit_c: float = 90.0
+        ) -> None:
+            pass
+
+    snap_path = tmp_path / "progress_state.json"
+    store = JsonProgressSnapshotStore(snap_path)
+    hw_tracker = _MockHwTracker()
+    reader = DashboardStateReader(
+        snapshot_store=store,
+        snapshot_location=str(snap_path),
+        hardware_tracker=hw_tracker,
+    )
+
+    # 1. Waiting view with live hardware telemetry
+    waiting_view = reader.read_view()
+    assert waiting_view.lifecycle == "WAITING"
+    assert waiting_view.live_hardware is not None
+    assert waiting_view.live_hardware.cpu_temperature_c == 81.4
+    waiting_text = _render_to_text(waiting_view)
+    assert "Live Hardware" in waiting_text
+    assert "81.4°C" in waiting_text
+
+    # 2. Running view with live hardware telemetry
+    setup = ExperimentSetupSummary(
+        run_id="realtime_01",
+        dataset_names=("14_glass",),
+        model_names=("SFF_OD",),
+    )
+    state = ProgressState(
+        run_id="realtime_01",
+        status="RUNNING",
+        setup=setup,
+        hardware=HardwareTelemetry(
+            allocated_processors=2,
+            policy_label="CRITICAL_MAX_2",
+            data_loading_rss_mb=12.0,
+            model_runtime_rss_mb=45.0,
+        ),
+    )
+    store.write_snapshot(state)
+
+    live_view = reader.read_view()
+    assert live_view.state is not None
+    assert live_view.state.hardware.cpu_temperature_c == 81.4
+    assert live_view.state.hardware.data_loading_rss_mb == 12.0
+    live_text = _render_to_text(live_view)
+    assert "[REALTIME]" in live_text
+    assert "81.4°C" in live_text
+    assert "+8.6°C" in live_text
+    assert "Margin" in live_text

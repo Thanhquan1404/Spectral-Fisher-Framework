@@ -111,11 +111,28 @@ def _render_waiting_panel(view: DashboardSnapshotView, theme: DashboardThemeConf
     badge = theme.lifecycle_badges.get("WAITING", "bold gold1")
     border = theme.borders.get("waiting", "gold1")
     header_key = theme.accents.get("header_key", "bold turquoise2")
+
+    hw_line = ""
+    if getattr(view, "live_hardware", None) is not None and view.live_hardware is not None:
+        hw = view.live_hardware
+        temp_str = f"{hw.cpu_temperature_c:.1f}°C" if hw.cpu_temperature_c is not None else "N/A"
+        t_color = (
+            "bold orange_red1"
+            if hw.thermal_status == "CRITICAL"
+            else ("bold gold1" if hw.thermal_status == "WARM" else "bold spring_green3")
+        )
+        hw_line = (
+            f"Live Hardware: RAM {hw.used_ram_gb:.1f}/{hw.total_ram_gb:.1f} GB ({hw.system_ram_percent:.1f}%) "
+            f"| CPU Thermal: [{t_color}]{temp_str} [{hw.thermal_status}][/{t_color}] "
+            f"| CPU Load: {hw.cpu_percent:.1f}%\n"
+        )
+
     body = Text.assemble(
         ("Status: ", "bold white"),
         ("WAITING FOR RUN\n", badge),
         ("Watching snapshot: ", "dim"),
         (f"{view.snapshot_location}\n", "bright_cyan"),
+        (hw_line, "white") if hw_line else ("", ""),
         (
             "Start an experiment or preview script in Terminal 1; "
             "this dashboard refreshes automatically.",
@@ -465,6 +482,83 @@ def _render_comparison_panel(state: ProgressState, config: DashboardConfig) -> P
     )
 
 
+def _render_hardware_telemetry_panel(state: ProgressState, theme: DashboardThemeConfig) -> Panel:
+    hw = state.hardware
+    border_style = theme.borders.get("hardware", "turquoise2")
+
+    grid = Table.grid(expand=True, padding=(0, 2))
+    grid.add_column(style=f"bold {border_style}", width=15, no_wrap=True)
+    grid.add_column(ratio=1)
+
+    policy_color = "turquoise2" if hw.policy_label == "CRITICAL_MAX_2" else "spring_green3"
+    proc_txt = (
+        f"[bold spring_green3]{hw.allocated_processors} Cores Active[/bold spring_green3]  "
+        f"[dim]|[/dim] Policy: [{policy_color}]{hw.policy_label}[/{policy_color}] (Cap: {hw.max_allowed_processors} Cores)  "
+        f"[dim]|[/dim] CPU Load: [white]{hw.cpu_percent:.1f}%[/white]"
+    )
+    grid.add_row("Processors", proc_txt)
+
+    temp_txt = f"{hw.cpu_temperature_c:.1f}°C" if hw.cpu_temperature_c is not None else "N/A"
+    if hw.thermal_status == "CRITICAL" or hw.is_throttled:
+        th_badge = "[bold orange_red1]CRITICAL (>=90°C / THROTTLED)[/bold orange_red1]"
+        temp_color = "bold orange_red1"
+    elif hw.thermal_status == "WARM":
+        th_badge = "[bold gold1]WARM (>=75°C)[/bold gold1]"
+        temp_color = "bold gold1"
+    else:
+        th_badge = "[bold spring_green3]NORMAL (<75°C)[/bold spring_green3]"
+        temp_color = "bold spring_green3"
+
+    margin_txt = ""
+    if hw.cpu_temperature_c is not None:
+        margin = 90.0 - hw.cpu_temperature_c
+        m_color = "bold orange_red1" if margin <= 3.0 else ("bold gold1" if margin <= 15.0 else "bold spring_green3")
+        margin_txt = f"  [dim]|[/dim] Margin to 90°C: [{m_color}]{margin:+.1f}°C[/{m_color}]"
+
+    thermal_txt = (
+        f"Temp: [{temp_color}]{temp_txt}[/{temp_color}] — Status: {th_badge} "
+        f"[bold bright_cyan][REALTIME][/bold bright_cyan]{margin_txt}  "
+        f"[dim]|[/dim] Tripwire: [dim]>=90.0°C[/dim]"
+    )
+    grid.add_row("CPU Thermal", thermal_txt)
+
+    mem_split_txt = (
+        f"Data Loading: [bold deep_sky_blue1]{hw.data_loading_rss_mb:.1f} MB[/bold deep_sky_blue1] (array ingestion & scaling)  "
+        f"[dim]|[/dim] Model Runtime: [bold medium_purple2]{hw.model_runtime_rss_mb:.1f} MB[/bold medium_purple2] (graph/trees & scoring)"
+    )
+    grid.add_row("Memory RSS", mem_split_txt)
+
+    ram_style = (
+        "bold orange_red1"
+        if hw.is_memory_critical
+        else ("bold gold1" if hw.system_ram_percent >= 80.0 else "bold spring_green3")
+    )
+    ram_bar = ProgressBar(
+        total=100.0,
+        completed=hw.system_ram_percent,
+        complete_style=ram_style,
+        finished_style=ram_style,
+        width=26,
+    )
+    headroom_gb = max(0.0, (0.90 * hw.total_ram_gb) - hw.used_ram_gb)
+    ram_detail = (
+        f"[{ram_style}]{hw.used_ram_gb:.1f} GB / {hw.total_ram_gb:.1f} GB ({hw.system_ram_percent:.1f}%)[/{ram_style}]  "
+        f"[dim]|[/dim] Safety Headroom: [{ram_style}]{headroom_gb:.1f} GB to 90% tripwire[/{ram_style}]"
+    )
+    ram_row = Table.grid(expand=True, padding=(0, 1))
+    ram_row.add_column(width=28)
+    ram_row.add_column(ratio=1)
+    ram_row.add_row(ram_bar, ram_detail)
+    grid.add_row("System RAM", ram_row)
+
+    return Panel(
+        grid,
+        title=f"[bold {border_style}]Hardware Telemetry & Resource Health[/bold {border_style}]",
+        border_style=border_style,
+        padding=(0, 1),
+    )
+
+
 def render_dashboard_frame(
     view: DashboardSnapshotView,
     *,
@@ -478,6 +572,7 @@ def render_dashboard_frame(
     state = view.state
     return Group(
         _render_setup_panel(view, state, active_cfg.theme),
+        _render_hardware_telemetry_panel(state, active_cfg.theme),
         _render_progress_panel(view, state, active_cfg.theme),
         _render_happening_now_panel(state, active_cfg.theme),
         _render_comparison_panel(state, active_cfg),

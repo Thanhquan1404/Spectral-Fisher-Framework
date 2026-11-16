@@ -48,8 +48,8 @@ class SklearnFoldPreprocessor:
         seed: int = 42,
         drop_constant: bool = True,
     ) -> tuple[np.ndarray, np.ndarray, int]:
-        X_tr = np.asarray(X_train, dtype=np.float64)
-        X_te = np.asarray(X_test, dtype=np.float64)
+        X_tr = np.asarray(X_train, dtype=np.float32)
+        X_te = np.asarray(X_test, dtype=np.float32)
         dropped_cols = 0
 
         if drop_constant and X_tr.shape[1] > 1:
@@ -63,6 +63,6 @@ class SklearnFoldPreprocessor:
                 X_te = X_te[:, support]
 
         scaler = _build_scaler(scaler_name, seed=seed, n_train=len(X_tr))
-        X_tr_scaled = np.asarray(scaler.fit_transform(X_tr), dtype=np.float64)
-        X_te_scaled = np.asarray(scaler.transform(X_te), dtype=np.float64)
+        X_tr_scaled = np.asarray(scaler.fit_transform(X_tr), dtype=np.float32)
+        X_te_scaled = np.asarray(scaler.transform(X_te), dtype=np.float32)
         return X_tr_scaled, X_te_scaled, dropped_cols
