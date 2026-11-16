@@ -20,6 +20,19 @@ from src.domain.entities.observability import (
     ProgressState,
 )
 
+import time
+
+def safe_replace(src_path: Path, dst_path: Path):
+    max_retries = 10
+    for attempt in range(max_retries):
+        try:
+            os.replace(src_path, dst_path)
+            return
+        except PermissionError:
+            if attempt == max_retries - 1:
+                raise  # Re-raise the last error if all retries fail
+            time.sleep(0.1)  # Wait 100ms before retrying
+
 
 def _atomic_write_json(target_path: Path, payload: Mapping[str, Any]) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -35,7 +48,7 @@ def _atomic_write_json(target_path: Path, payload: Mapping[str, Any]) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_path, target_path)
+        safe_replace(tmp_path, target_path)
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
