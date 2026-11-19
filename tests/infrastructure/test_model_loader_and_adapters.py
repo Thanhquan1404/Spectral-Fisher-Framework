@@ -70,14 +70,18 @@ def test_sff_od_double_scaling_removed_and_adapter_runs_with_overrides() -> None
         params=dict(sff_yaml["params"]),
     )
 
+    hw = HardwareProfile(name="cpu_p2", device="cpu", num_workers=2)
     loaded = factory.loader.load_raw_model(
         spec,
+        hardware=hw,
         params_override={"k_neighbors": 5, "gamma": 0.05, "metric": "heat"},
     )
     assert not hasattr(loaded.raw_instance, "scaler")
     assert loaded.resolved_params["k_neighbors"] == 5
     assert loaded.resolved_params["gamma"] == pytest.approx(0.05)
     assert loaded.resolved_params["metric"] == "heat"
+    assert loaded.resolved_params["n_jobs"] == 2
+    assert loaded.raw_instance.n_jobs == 2
 
     # Non-uniformly scaled features should NOT be invisibly re-standardized inside SFF_OD
     X_train, X_test = _make_synthetic_split(seed=7)
@@ -85,11 +89,13 @@ def test_sff_od_double_scaling_removed_and_adapter_runs_with_overrides() -> None
     X_train_scaled = X_train * scale_vec
     X_test_scaled = X_test * scale_vec
 
-    detector_scaled = factory.create_detector(spec, params_override={"k_neighbors": 5})
+    detector_scaled = factory.create_detector(spec, hardware=hw, params_override={"k_neighbors": 5})
     assert isinstance(detector_scaled, ModelPort)
     detector_scaled.fit(X_train_scaled)
     scores_aniso = detector_scaled.decision_function(X_test_scaled)
     proj_aniso = detector_scaled.transform(X_test_scaled)
+    assert scores_aniso.dtype == np.float32
+    assert proj_aniso.dtype == np.float32
 
     detector_unit = factory.create_detector(spec, params_override={"k_neighbors": 5})
     detector_unit.fit(X_train)

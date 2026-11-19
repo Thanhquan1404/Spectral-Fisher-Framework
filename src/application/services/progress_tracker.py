@@ -14,6 +14,7 @@ from src.domain.entities.observability import (
     DatasetComparisonSummary,
     ExecutionCursor,
     ExperimentSetupSummary,
+    HardwareTelemetry,
     LogEvent,
     ModelMetricsSnapshot,
     ModelProgressSummary,
@@ -225,6 +226,7 @@ class ProgressTracker:
         # Store metrics indexed by (dataset_name, sweep_label) -> model_name -> accumulator
         self._dataset_metrics: dict[tuple[str, str], dict[str, _RunningMetricAccumulator]] = {}
         self._dataset_order: list[tuple[str, str]] = []
+        self._hardware_telemetry = HardwareTelemetry()
 
         self._state = ProgressState(
             run_id=setup.run_id,
@@ -240,6 +242,7 @@ class ProgressTracker:
             ),
             counters=ProgressCounters(total_units=resolved_total),
             model_progress=dict(self._model_progress),
+            hardware=self._hardware_telemetry,
         )
 
     @property
@@ -523,6 +526,13 @@ class ProgressTracker:
         self.monitor.on_run_finish(final_state)
         return final_state
 
+    def update_hardware_telemetry(self, telemetry: HardwareTelemetry) -> ProgressState:
+        """Update hardware telemetry status and publish refreshed state."""
+        self._hardware_telemetry = telemetry
+        self._state = replace(self._state, hardware=telemetry, updated_at_iso=_utc_now_iso())
+        self.monitor.update_progress(self._state)
+        return self._state
+
     def _increment_model_counter(
         self,
         model_name: str,
@@ -645,6 +655,7 @@ class ProgressTracker:
             counters=next_counters,
             model_progress=dict(self._model_progress),
             dataset_comparisons=self._build_comparisons(),
+            hardware=self._hardware_telemetry,
             error_summary=error_summary if error_summary is not None else self._state.error_summary,
         )
 

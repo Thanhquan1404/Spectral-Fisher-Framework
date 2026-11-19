@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ from src.domain.ports.experiment_ports import (
     ResultPersistencePort,
     StatisticalTestPort,
 )
+from src.domain.ports.hardware_telemetry_ports import HardwareTelemetryPort
 from src.domain.ports.model_ports import ModelAdapterFactoryPort
 from src.shared_helpers.quantile_calibration import compute_quantile_threshold
 
@@ -59,6 +61,7 @@ class RQ1EffectivenessUseCase:
         statistical_tester: StatisticalTestPort,
         result_store: ResultPersistencePort,
         reporting: ReportingPort | None = None,
+        hardware_tracker: HardwareTelemetryPort | None = None,
     ) -> None:
         self.data_repository = data_repository
         self.cv_splitter = cv_splitter
@@ -69,6 +72,7 @@ class RQ1EffectivenessUseCase:
         self.statistical_tester = statistical_tester
         self.result_store = result_store
         self.reporting = reporting
+        self.hardware_tracker = hardware_tracker
 
     def execute(
         self,
@@ -190,6 +194,9 @@ class RQ1EffectivenessUseCase:
         tracker: ProgressTracker | None,
         fail_fast: bool,
     ) -> list[RQ1UnitResult]:
+        if self.hardware_tracker is not None:
+            self.hardware_tracker.check_safety_tripwires()
+
         protocol = bundle.protocol
         try:
             loaded = self.data_repository.load_dataset(
@@ -216,6 +223,23 @@ class RQ1EffectivenessUseCase:
                 error_message=f"Dataset load/split failed on {dataset_name}: {exc}",
                 tracker=tracker,
             )
+
+        # Adaptive processor allocation policy based on dataset scale
+        raw_data_mb = float(getattr(loaded.X, "nbytes", 0)) / (1024.0 * 1024.0)
+        is_critical = loaded.n_samples >= 150_000 or loaded.n_features >= 100 or raw_data_mb >= 500.0
+        effective_processors = 2 if is_critical else min(bundle.hardware.num_workers, 3)
+        policy_label = "CRITICAL_MAX_2" if is_critical else "STANDARD_MAX_3"
+        data_loading_mb = raw_data_mb
+
+        if self.hardware_tracker is not None:
+            telemetry = self.hardware_tracker.capture_telemetry(
+                allocated_processors=effective_processors,
+                policy_label=policy_label,
+                data_loading_rss_mb=data_loading_mb,
+                model_runtime_rss_mb=0.0,
+            )
+            if tracker is not None:
+                tracker.update_hardware_telemetry(telemetry)
 
         if tracker is not None:
             tracker.begin_dataset(
@@ -254,9 +278,15 @@ class RQ1EffectivenessUseCase:
                 "PREP",
                 (
                     f"Applied VarianceThreshold + {protocol.preprocessing.scaler} "
-                    "(fit strictly on train y==0 inliers)"
+                    f"(fit strictly on train y==0 inliers) | Cores={effective_processors} ({policy_label})"
                 ),
-                {"dataset": loaded.name, "folds": len(prepared_folds), "max_dropped_const": total_dropped},
+                {
+                    "dataset": loaded.name,
+                    "folds": len(prepared_folds),
+                    "max_dropped_const": total_dropped,
+                    "allocated_processors": effective_processors,
+                    "policy": policy_label,
+                },
             )
 
         results: list[RQ1UnitResult] = []
@@ -277,8 +307,13 @@ class RQ1EffectivenessUseCase:
                         seed_total=len(seeds),
                         tracker=tracker,
                         fail_fast=fail_fast,
+                        effective_processors=effective_processors,
+                        policy_label=policy_label,
+                        data_loading_mb=data_loading_mb,
                     )
                     results.append(unit)
+                # Garbage collect after fold execution
+                gc.collect()
         return results
 
     def _run_single_unit(
@@ -296,6 +331,9 @@ class RQ1EffectivenessUseCase:
         seed_total: int,
         tracker: ProgressTracker | None,
         fail_fast: bool,
+        effective_processors: int = 2,
+        policy_label: str = "CRITICAL_MAX_2",
+        data_loading_mb: float = 0.0,
     ) -> RQ1UnitResult:
         if tracker is not None:
             tracker.begin_step(
@@ -320,7 +358,11 @@ class RQ1EffectivenessUseCase:
                 spec,
                 hardware=bundle.hardware,
                 seed=seed,
-                params_override={"in_features": n_features, "n_features": n_features},
+                params_override={
+                    "in_features": n_features,
+                    "n_features": n_features,
+                    "n_jobs": effective_processors,
+                },
             )
             _, time_train, train_peak_mb, train_delta_mb = self.resource_tracker.measure_call(
                 lambda: detector.fit(prepared.X_train_normal)
@@ -350,6 +392,16 @@ class RQ1EffectivenessUseCase:
                 peak_memory_mb=peak_memory_mb,
                 memory_delta_mb=memory_delta_mb,
             )
+
+            if self.hardware_tracker is not None:
+                telemetry = self.hardware_tracker.capture_telemetry(
+                    allocated_processors=effective_processors,
+                    policy_label=policy_label,
+                    data_loading_rss_mb=data_loading_mb,
+                    model_runtime_rss_mb=peak_memory_mb,
+                )
+                if tracker is not None:
+                    tracker.update_hardware_telemetry(telemetry)
 
             if tracker is not None:
                 tracker.record_unit_success(

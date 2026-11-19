@@ -49,7 +49,7 @@ class SffOdModelAdapter:
         return getattr(self._raw, "theta", None)
 
     def fit(self, X_train: Any, y_train: Any | None = None) -> ModelPort:
-        X_arr = np.asarray(X_train, dtype=np.float64)
+        X_arr = np.asarray(X_train, dtype=np.float32)
         self._raw.fit(X_arr)
         self._fitted = True
         return self
@@ -57,19 +57,19 @@ class SffOdModelAdapter:
     def decision_function(self, X: Any) -> np.ndarray:
         if not self._fitted:
             raise RuntimeError(f"Detector {self.model_name!r} must be fitted before scoring.")
-        X_arr = np.asarray(X, dtype=np.float64)
-        return np.asarray(self._raw.decision_function(X_arr), dtype=np.float64).ravel()
+        X_arr = np.asarray(X, dtype=np.float32)
+        return np.asarray(self._raw.decision_function(X_arr), dtype=np.float32).ravel()
 
     def training_scores(self, X_train: Any) -> np.ndarray:
         """Compute non-self nominal training deviance scores for (1 - nu) calibration."""
         if not self._fitted:
             raise RuntimeError(f"Detector {self.model_name!r} must be fitted before scoring.")
         nn_model = getattr(self._raw, "nn_model", None)
-        X_arr = np.asarray(X_train, dtype=np.float64)
+        X_arr = np.asarray(X_train, dtype=np.float32)
         if nn_model is not None and len(X_arr) > 1:
             projected = self.transform(X_arr)
             distances, _ = nn_model.kneighbors(projected, n_neighbors=2)
-            return np.asarray(distances[:, 1], dtype=np.float64).ravel()
+            return np.asarray(distances[:, 1], dtype=np.float32).ravel()
         return self.decision_function(X_arr)
 
     def predict_scores(
@@ -87,8 +87,8 @@ class SffOdModelAdapter:
     def transform(self, X: Any) -> np.ndarray:
         if not self._fitted:
             raise RuntimeError(f"Detector {self.model_name!r} must be fitted before transform.")
-        X_arr = np.asarray(X, dtype=np.float64)
-        return np.asarray(self._raw.transform(X_arr), dtype=np.float64)
+        X_arr = np.asarray(X, dtype=np.float32)
+        return np.asarray(self._raw.transform(X_arr), dtype=np.float32)
 
     def get_params(self) -> dict[str, Any]:
         return dict(self._loaded.resolved_params)

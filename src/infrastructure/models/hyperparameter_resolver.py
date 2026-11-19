@@ -77,6 +77,10 @@ def resolve_constructor_params(
         if "epochs" in merged:
             merged["num_epochs"] = merged["epochs"]
 
+    if "n_jobs" in accepted_names and "n_jobs" not in merged:
+        if hardware is not None and hardware.num_workers > 0:
+            merged["n_jobs"] = int(hardware.num_workers)
+
     # Provide safe fallback for mandatory dimension parameters lacking defaults (e.g. PyOD DeepSVDD)
     for dim_param in ("n_features", "in_features"):
         if dim_param in accepted_names and dim_param not in merged:

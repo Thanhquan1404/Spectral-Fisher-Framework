@@ -136,3 +136,42 @@ def test_progress_state_and_log_event_validation() -> None:
 
     with pytest.raises(ValueError, match="level"):
         LogEvent(timestamp_iso="2026-11-12T15:00:00Z", level="DEBUG_VERBOSE", category="DATA", message="x")
+
+
+def test_hardware_telemetry_and_safety_exceptions() -> None:
+    from src.domain.entities.hardware_exceptions import (
+        HardwareSafetyException,
+        MemoryPressureExceededException,
+        ThermalThresholdExceededException,
+    )
+    from src.domain.entities.observability import HardwareTelemetry
+
+    # Default valid telemetry
+    telemetry = HardwareTelemetry(
+        cpu_temperature_c=65.0,
+        thermal_status="NORMAL",
+        allocated_processors=2,
+        policy_label="CRITICAL_MAX_2",
+        system_ram_percent=75.0,
+    )
+    assert telemetry.cpu_temperature_c == 65.0
+    assert telemetry.thermal_status == "NORMAL"
+    assert telemetry.allocated_processors == 2
+    assert telemetry.policy_label == "CRITICAL_MAX_2"
+
+    # Validation errors
+    with pytest.raises(ValueError, match="thermal_status"):
+        HardwareTelemetry(thermal_status="OVERHEATED")
+
+    with pytest.raises(ValueError, match="policy_label"):
+        HardwareTelemetry(policy_label="INVALID_POLICY")
+
+    with pytest.raises(ValueError, match="allocated_processors"):
+        HardwareTelemetry(allocated_processors=0)
+
+    with pytest.raises(ValueError, match="system_ram_percent"):
+        HardwareTelemetry(system_ram_percent=105.0)
+
+    # Exception hierarchy
+    assert issubclass(MemoryPressureExceededException, HardwareSafetyException)
+    assert issubclass(ThermalThresholdExceededException, HardwareSafetyException)

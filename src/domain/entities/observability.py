@@ -17,6 +17,8 @@ _VALID_RUN_STATUSES: tuple[str, ...] = (
     "INTERRUPTED",
 )
 _VALID_MODEL_STATUSES: tuple[str, ...] = ("PENDING", "RUNNING", "DONE", "HAS_FAILURES")
+_VALID_THERMAL_STATUSES: tuple[str, ...] = ("NORMAL", "WARM", "CRITICAL")
+_VALID_POLICY_LABELS: tuple[str, ...] = ("STANDARD_MAX_3", "CRITICAL_MAX_2")
 
 CANONICAL_DASHBOARD_METRICS: tuple[str, ...] = (
     "aucpr",
@@ -268,6 +270,35 @@ class DatasetComparisonSummary:
 
 
 @dataclass(frozen=True)
+class HardwareTelemetry:
+    """Real-time hardware status: thermal, CPU cores, split memory tracking."""
+
+    cpu_temperature_c: float | None = None
+    thermal_status: str = "NORMAL"
+    is_throttled: bool = False
+    allocated_processors: int = 2
+    max_allowed_processors: int = 2
+    policy_label: str = "CRITICAL_MAX_2"
+    cpu_percent: float = 0.0
+    total_ram_gb: float = 16.0
+    used_ram_gb: float = 0.0
+    system_ram_percent: float = 0.0
+    is_memory_critical: bool = False
+    data_loading_rss_mb: float = 0.0
+    model_runtime_rss_mb: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.thermal_status not in _VALID_THERMAL_STATUSES:
+            raise ValueError(f"Unsupported HardwareTelemetry.thermal_status: {self.thermal_status!r}")
+        if self.policy_label not in _VALID_POLICY_LABELS:
+            raise ValueError(f"Unsupported HardwareTelemetry.policy_label: {self.policy_label!r}")
+        if self.allocated_processors < 1:
+            raise ValueError("HardwareTelemetry.allocated_processors must be >= 1.")
+        if self.system_ram_percent < 0.0 or self.system_ram_percent > 100.0:
+            raise ValueError("HardwareTelemetry.system_ram_percent must be in [0.0, 100.0].")
+
+
+@dataclass(frozen=True)
 class ProgressState:
     """Immutable snapshot published atomically to Terminal 2 Rich dashboard."""
 
@@ -284,6 +315,7 @@ class ProgressState:
     counters: ProgressCounters = field(default_factory=ProgressCounters)
     model_progress: dict[str, ModelProgressSummary] = field(default_factory=dict)
     dataset_comparisons: tuple[DatasetComparisonSummary, ...] = ()
+    hardware: HardwareTelemetry = field(default_factory=HardwareTelemetry)
     error_summary: str | None = None
 
     def __post_init__(self) -> None:
