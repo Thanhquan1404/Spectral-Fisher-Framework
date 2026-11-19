@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from ._base import StandaloneDetectorBase
 from .sff_od import SFF_OD
+from .sff_od_v2 import SFF_OD_v2
 from .w_matrix import construct_W
 
 __all__ = [
     "StandaloneDetectorBase",
     "SFF_OD",
+    "SFF_OD_v2",
     "construct_W",
 ]

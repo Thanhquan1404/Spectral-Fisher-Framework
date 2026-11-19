@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 _VALID_MODEL_ORIGINS: tuple[str, ...] = ("sff_od_core", "models_folder", "external_pyod")
-_VALID_ADAPTER_KINDS: tuple[str, ...] = ("sff_od", "author_baseline", "pyod")
+_VALID_ADAPTER_KINDS: tuple[str, ...] = ("sff_od", "sff_od_v2", "author_baseline", "pyod")
 
 
 @dataclass(frozen=True)
