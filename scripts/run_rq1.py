@@ -87,8 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--evolution",
         default=None,
-        choices=["sff_v2", "sff_od_v2"],
-        help="Inject SFF-OD evolution model into the benchmark roster for head-to-head comparison.",
+        choices=["sff_v1_2", "sff_od_v1_2", "sff_v2", "sff_od_v2", "all"],
+        help="Inject SFF-OD evolution model into the benchmark roster ('sff_v1_2', 'sff_v2', or 'all').",
     )
     parser.add_argument(
         "--datasets",
@@ -180,10 +180,18 @@ def _apply_cli_overrides(bundle: ExperimentBundle, args: argparse.Namespace) -> 
     models: dict[str, ModelSpec] = dict(bundle.models)
     if getattr(args, "evolution", None):
         evo_choice = str(args.evolution).lower().strip()
-        if evo_choice in ("sff_v2", "sff_od_v2"):
-            evo_config_path = Path(args.config_root) / "model" / "sff_od_v2.yaml"
+        configs_to_load: list[str] = []
+        if evo_choice in ("sff_v1_2", "sff_od_v1_2"):
+            configs_to_load.append("sff_od_v1_2.yaml")
+        elif evo_choice in ("sff_v2", "sff_od_v2"):
+            configs_to_load.append("sff_od_v2.yaml")
+        elif evo_choice == "all":
+            configs_to_load.extend(["sff_od_v1_2.yaml", "sff_od_v2.yaml"])
+
+        for cfg_filename in configs_to_load:
+            evo_config_path = Path(args.config_root) / "model" / cfg_filename
             raw_evo = load_yaml_file(evo_config_path)
-            group = str(raw_evo.get("group", "sff_od_v2"))
+            group = str(raw_evo.get("group", cfg_filename.replace(".yaml", "")))
             for m_name, cfg in raw_evo.get("models", {}).items():
                 models[m_name] = ModelSpec(
                     name=m_name,

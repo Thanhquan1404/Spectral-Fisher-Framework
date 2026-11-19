@@ -26,6 +26,14 @@ _MODEL_SOURCE_MAP: dict[str, ModelSourceSpec] = {
         adapter_kind="sff_od",
         supports_transform=True,
     ),
+    "sff_od_v1_2": ModelSourceSpec(
+        adapter_key="sff_od_v1_2",
+        origin="models_folder",
+        target="sff_od_v1_2.py",
+        symbol="SFF_OD_v1_2",
+        adapter_kind="sff_od_v1_2",
+        supports_transform=True,
+    ),
     "sff_od_v2": ModelSourceSpec(
         adapter_key="sff_od_v2",
         origin="models_folder",

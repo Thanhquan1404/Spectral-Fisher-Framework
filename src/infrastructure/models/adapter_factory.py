@@ -9,6 +9,7 @@ from src.domain.ports.model_ports import ModelLoaderPort, ModelPort
 from src.infrastructure.models.adapters.author_baseline_adapter import AuthorBaselineModelAdapter
 from src.infrastructure.models.adapters.pyod_adapter import PyOdModelAdapter
 from src.infrastructure.models.adapters.sff_od_adapter import SffOdModelAdapter
+from src.infrastructure.models.adapters.sff_od_v1_2_adapter import SffOdV12ModelAdapter
 from src.infrastructure.models.adapters.sff_od_v2_adapter import SffOdV2ModelAdapter
 from src.infrastructure.models.storage_model_loader import StorageModelLoader
 
@@ -39,6 +40,8 @@ class ModelAdapterFactory:
         )
         if loaded.adapter_kind == "sff_od":
             return SffOdModelAdapter(loaded)
+        if loaded.adapter_kind == "sff_od_v1_2":
+            return SffOdV12ModelAdapter(loaded)
         if loaded.adapter_kind == "sff_od_v2":
             return SffOdV2ModelAdapter(loaded)
         if loaded.adapter_kind == "author_baseline":
