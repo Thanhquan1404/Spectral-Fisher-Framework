@@ -11,6 +11,7 @@ from src.infrastructure.models.adapters.pyod_adapter import PyOdModelAdapter
 from src.infrastructure.models.adapters.sff_od_adapter import SffOdModelAdapter
 from src.infrastructure.models.adapters.sff_od_v1_2_adapter import SffOdV12ModelAdapter
 from src.infrastructure.models.adapters.sff_od_v2_adapter import SffOdV2ModelAdapter
+from src.infrastructure.models.adapters.sff_od_v2_2_adapter import SffOdV22ModelAdapter
 from src.infrastructure.models.storage_model_loader import StorageModelLoader
 
 
@@ -44,6 +45,8 @@ class ModelAdapterFactory:
             return SffOdV12ModelAdapter(loaded)
         if loaded.adapter_kind == "sff_od_v2":
             return SffOdV2ModelAdapter(loaded)
+        if loaded.adapter_kind == "sff_od_v2_2":
+            return SffOdV22ModelAdapter(loaded)
         if loaded.adapter_kind == "author_baseline":
             return AuthorBaselineModelAdapter(loaded, seed=seed)
         if loaded.adapter_kind == "pyod":

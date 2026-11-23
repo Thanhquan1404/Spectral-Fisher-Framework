@@ -87,8 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--evolution",
         default=None,
-        choices=["sff_v1_2", "sff_od_v1_2", "sff_v2", "sff_od_v2", "all"],
-        help="Inject SFF-OD evolution model into the benchmark roster ('sff_v1_2', 'sff_v2', or 'all').",
+        choices=["sff_v1_2", "sff_od_v1_2", "sff_v2", "sff_od_v2", "sff_v2_2", "sff_od_v2_2", "all"],
+        help="Inject SFF-OD evolution model into the benchmark roster ('sff_v1_2', 'sff_v2', 'sff_v2_2', or 'all').",
     )
     parser.add_argument(
         "--datasets",
@@ -185,8 +185,10 @@ def _apply_cli_overrides(bundle: ExperimentBundle, args: argparse.Namespace) -> 
             configs_to_load.append("sff_od_v1_2.yaml")
         elif evo_choice in ("sff_v2", "sff_od_v2"):
             configs_to_load.append("sff_od_v2.yaml")
+        elif evo_choice in ("sff_v2_2", "sff_od_v2_2"):
+            configs_to_load.append("sff_od_v2_2.yaml")
         elif evo_choice == "all":
-            configs_to_load.extend(["sff_od_v1_2.yaml", "sff_od_v2.yaml"])
+            configs_to_load.extend(["sff_od_v1_2.yaml", "sff_od_v2.yaml", "sff_od_v2_2.yaml"])
 
         for cfg_filename in configs_to_load:
             evo_config_path = Path(args.config_root) / "model" / cfg_filename
