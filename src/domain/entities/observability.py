@@ -73,6 +73,8 @@ class ExperimentSetupSummary:
     scaler: str = "StandardScaler"
     output_dir: str = "outputs/experiments"
     log_path: str = ""
+    hardware_details: dict[str, Any] = field(default_factory=dict)
+    hardware_declaration: str = ""
 
 
 @dataclass(frozen=True)

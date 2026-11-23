@@ -35,6 +35,7 @@ from src.domain.ports.experiment_ports import (
 )
 from src.domain.ports.hardware_telemetry_ports import HardwareTelemetryPort
 from src.domain.ports.model_ports import ModelAdapterFactoryPort
+from src.shared_helpers.hardware_resolver import collect_hardware_declaration
 from src.shared_helpers.quantile_calibration import compute_quantile_threshold
 
 
@@ -312,8 +313,15 @@ class RQ1EffectivenessUseCase:
                         data_loading_mb=data_loading_mb,
                     )
                     results.append(unit)
-                # Garbage collect after fold execution
+                # Garbage collect after fold execution and clear CUDA VRAM cache
                 gc.collect()
+                if bundle.hardware.clear_cuda_cache_per_fold and "cuda" in bundle.hardware.device:
+                    try:
+                        import torch
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                    except Exception:
+                        pass
         return results
 
     def _run_single_unit(
@@ -503,6 +511,7 @@ class RQ1EffectivenessUseCase:
 
 
 def _build_setup_metadata(bundle: ExperimentBundle, *, run_id: str) -> dict[str, Any]:
+    hw_details, hw_declaration = collect_hardware_declaration(bundle.hardware)
     return {
         "run_id": run_id,
         "rq_id": bundle.scenario.rq_id,
@@ -517,5 +526,7 @@ def _build_setup_metadata(bundle: ExperimentBundle, *, run_id: str) -> dict[str,
         "calibration_nu": bundle.protocol.calibration_nu,
         "scaler": bundle.protocol.preprocessing.scaler,
         "hardware_profile": bundle.hardware.name,
+        "hardware_details": hw_details,
+        "hardware_declaration": hw_declaration,
         "models": list(bundle.models.keys()),
     }

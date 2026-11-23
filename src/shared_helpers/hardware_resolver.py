@@ -22,12 +22,46 @@ def _detect_torch_backends() -> tuple[bool, bool]:
     return cuda_ok, mps_ok
 
 
+def _detect_detailed_gpu_info() -> dict[str, Any]:
+    """Extract GPU name, VRAM in GB, and compute capability when CUDA is active."""
+    info: dict[str, Any] = {
+        "cuda_device_name": None,
+        "cuda_vram_gb": None,
+        "cuda_compute_capability": None,
+        "cuda_version": None,
+    }
+    try:
+        import torch  # type: ignore import-not-found
+        if torch.cuda.is_available():
+            info["cuda_device_name"] = str(torch.cuda.get_device_name(0))
+            props = torch.cuda.get_device_properties(0)
+            info["cuda_vram_gb"] = round(float(props.total_memory) / (1024.0 ** 3), 2)
+            info["cuda_compute_capability"] = f"{props.major}.{props.minor}"
+            info["cuda_version"] = getattr(getattr(torch, "version", None), "cuda", None)
+    except Exception:
+        pass
+    return info
+
+
+def _detect_host_ram_gb() -> float | None:
+    """Extract total host RAM in GB safely using psutil."""
+    try:
+        import psutil
+        return round(float(psutil.virtual_memory().total) / (1024.0 ** 3), 2)
+    except Exception:
+        return None
+
+
 def probe_runtime_hardware(
     *,
     os_name: str | None = None,
     cuda_available: bool | None = None,
     mps_available: bool | None = None,
     cpu_count: int | None = None,
+    cuda_vram_gb: float | None = None,
+    cuda_device_name: str | None = None,
+    cuda_compute_capability: str | None = None,
+    host_ram_gb: float | None = None,
 ) -> dict[str, Any]:
     """Return observed or injected OS, CPU, CUDA, and MPS capabilities."""
     detected_os = os_name if os_name is not None else platform.system()
@@ -41,17 +75,28 @@ def probe_runtime_hardware(
         resolved_cuda = cuda_available
         resolved_mps = mps_available
 
+    gpu_details = _detect_detailed_gpu_info() if resolved_cuda else {}
+
     return {
         "os_name": detected_os,
         "cpu_count": int(detected_cpus),
         "cuda_available": bool(resolved_cuda),
         "mps_available": bool(resolved_mps),
+        "cuda_device_name": cuda_device_name if cuda_device_name is not None else gpu_details.get("cuda_device_name"),
+        "cuda_vram_gb": cuda_vram_gb if cuda_vram_gb is not None else gpu_details.get("cuda_vram_gb"),
+        "cuda_compute_capability": cuda_compute_capability if cuda_compute_capability is not None else gpu_details.get("cuda_compute_capability"),
+        "cuda_version": gpu_details.get("cuda_version"),
+        "host_ram_gb": host_ram_gb if host_ram_gb is not None else _detect_host_ram_gb(),
     }
 
 
 def _select_auto_profile_name(probe: Mapping[str, Any], profiles: Mapping[str, Any]) -> str:
-    if probe.get("cuda_available") and "nvidia_cuda" in profiles:
-        return "nvidia_cuda"
+    if probe.get("cuda_available"):
+        vram_gb = probe.get("cuda_vram_gb")
+        if vram_gb is not None and vram_gb <= 6.5 and "nvidia_cuda_6gb" in profiles:
+            return "nvidia_cuda_6gb"
+        if "nvidia_cuda" in profiles:
+            return "nvidia_cuda"
     if probe.get("os_name") == "Darwin" and probe.get("mps_available") and "apple_silicon_mps" in profiles:
         return "apple_silicon_mps"
     if "cpu_only" in profiles:
@@ -98,3 +143,74 @@ def resolve_hardware_profile(
         mps_fallback_to_cpu=bool(raw.get("mps_fallback_to_cpu", False)),
         classical_models_force_cpu=bool(hardware_cfg.get("classical_models_force_cpu", True)),
     )
+
+
+def collect_hardware_declaration(
+    profile: HardwareProfile,
+    probe: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Capture comprehensive hardware signature and generate copy-pasteable paper declaration."""
+    runtime_probe = dict(probe) if probe is not None else probe_runtime_hardware()
+    os_name = str(runtime_probe.get("os_name") or platform.system())
+    os_release = str(platform.release())
+    cpu_count = int(runtime_probe.get("cpu_count") or os.cpu_count() or 1)
+    host_ram = runtime_probe.get("host_ram_gb")
+    py_ver = platform.python_version()
+
+    gpu_name = runtime_probe.get("cuda_device_name")
+    gpu_vram = runtime_probe.get("cuda_vram_gb")
+    gpu_cc = runtime_probe.get("cuda_compute_capability")
+    cuda_ver = runtime_probe.get("cuda_version")
+
+    details: dict[str, Any] = {
+        "profile_name": profile.name,
+        "device": profile.device,
+        "num_workers": profile.num_workers,
+        "vram_limit_gb": profile.vram_limit_gb,
+        "amp_enabled": profile.amp_enabled,
+        "max_deep_batch_size": profile.max_deep_batch_size,
+        "pin_memory": profile.pin_memory,
+        "clear_cuda_cache_per_fold": profile.clear_cuda_cache_per_fold,
+        "classical_models_force_cpu": profile.classical_models_force_cpu,
+        "os_name": os_name,
+        "os_release": os_release,
+        "python_version": py_ver,
+        "cpu_count": cpu_count,
+        "host_ram_gb": host_ram,
+        "cuda_available": bool(runtime_probe.get("cuda_available")),
+        "gpu_name": gpu_name,
+        "gpu_vram_gb": gpu_vram,
+        "gpu_compute_capability": gpu_cc,
+        "cuda_version": cuda_ver,
+    }
+
+    # Generate academic experimental setup declaration string
+    ram_str = f" with {host_ram} GB host RAM" if host_ram else ""
+    if "cuda" in profile.device and runtime_probe.get("cuda_available"):
+        gpu_str = gpu_name or "NVIDIA CUDA GPU"
+        vram_str = f" ({gpu_vram} GB VRAM" if gpu_vram else " ("
+        cc_str = f", Compute Capability {gpu_cc}" if gpu_cc else ""
+        cuda_str = f", CUDA {cuda_ver}" if cuda_ver else ""
+        amp_str = "FP16 Automatic Mixed Precision (AMP)" if profile.amp_enabled else "FP32 precision"
+        declaration = (
+            f"All deep anomaly detection benchmarks were executed on a {os_name} system ({cpu_count} logical CPU cores{ram_str}) "
+            f"equipped with an {gpu_str}{vram_str}{cc_str}{cuda_str}). Deep detectors operated on {profile.device} "
+            f"with {amp_str} and a capped batch size of {profile.max_deep_batch_size}. Spectral and classical "
+            f"baseline detectors were executed strictly on host CPU cores using scikit-learn and SciPy LAPACK routines "
+            f"under deterministic evaluation protocols."
+        )
+    elif "mps" in profile.device and runtime_probe.get("mps_available"):
+        declaration = (
+            f"All experiments were conducted on macOS ({cpu_count} CPU cores{ram_str}) utilizing Apple Silicon MPS "
+            f"hardware acceleration. Deep anomaly detectors operated on the MPS device via PyTorch with a capped "
+            f"batch size of {profile.max_deep_batch_size}. Spectral and classical baseline detectors were executed "
+            f"strictly on host CPU cores using scikit-learn and SciPy LAPACK routines."
+        )
+    else:
+        declaration = (
+            f"All experiments were conducted on a {os_name} host ({cpu_count} CPU cores{ram_str}, Python {py_ver}) "
+            f"in CPU-only execution mode. All detectors were evaluated using standardized scikit-learn, SciPy, "
+            f"and PyTorch CPU runtimes."
+        )
+
+    return details, declaration

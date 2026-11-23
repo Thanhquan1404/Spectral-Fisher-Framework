@@ -7,7 +7,11 @@ from pathlib import Path
 import pytest
 
 from src.shared_helpers.config_loader import load_experiment_bundle, load_hpo_bundle, load_yaml_file
-from src.shared_helpers.hardware_resolver import probe_runtime_hardware, resolve_hardware_profile
+from src.shared_helpers.hardware_resolver import (
+    collect_hardware_declaration,
+    probe_runtime_hardware,
+    resolve_hardware_profile,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIGS_DIR = REPO_ROOT / "configs"
@@ -27,6 +31,18 @@ CONFIGS_DIR = REPO_ROOT / "configs"
             "cpu_only",
             "cpu",
             False,
+        ),
+        (
+            {"os_name": "Windows", "cuda_available": True, "cuda_vram_gb": 6.0, "mps_available": False, "cpu_count": 12},
+            "nvidia_cuda_6gb",
+            "cuda:0",
+            True,
+        ),
+        (
+            {"os_name": "Windows", "cuda_available": True, "cuda_vram_gb": 8.0, "mps_available": False, "cpu_count": 12},
+            "nvidia_cuda",
+            "cuda:0",
+            True,
         ),
         (
             {"os_name": "Windows", "cuda_available": True, "mps_available": False, "cpu_count": 12},
@@ -149,3 +165,55 @@ def test_load_isolated_hpo_bundle() -> None:
     assert "SFF_OD" in hpo.search_spaces
     assert "DRLAD" in hpo.search_spaces
     assert "KNN" in hpo.search_spaces
+
+
+def test_hardware_declaration_collector_and_signature() -> None:
+    hw_cfg = load_yaml_file(CONFIGS_DIR / "default.yaml")["hardware"]
+    profile_6gb = resolve_hardware_profile(
+        hw_cfg,
+        probe={
+            "os_name": "Windows",
+            "cuda_available": True,
+            "cuda_vram_gb": 6.0,
+            "cuda_device_name": "NVIDIA GeForce Dedicated GPU",
+            "cuda_compute_capability": "7.5",
+            "cuda_version": "12.4",
+            "cpu_count": 12,
+            "host_ram_gb": 16.0,
+        },
+    )
+    assert profile_6gb.name == "nvidia_cuda_6gb"
+    assert profile_6gb.vram_limit_gb == 5.2
+    assert profile_6gb.max_deep_batch_size == 128
+    assert profile_6gb.amp_enabled is True
+    assert profile_6gb.clear_cuda_cache_per_fold is True
+
+    details, declaration = collect_hardware_declaration(
+        profile_6gb,
+        probe={
+            "os_name": "Windows",
+            "cuda_available": True,
+            "cuda_vram_gb": 6.0,
+            "cuda_device_name": "NVIDIA GeForce Dedicated GPU",
+            "cuda_compute_capability": "7.5",
+            "cuda_version": "12.4",
+            "cpu_count": 12,
+            "host_ram_gb": 16.0,
+        },
+    )
+    assert details["profile_name"] == "nvidia_cuda_6gb"
+    assert details["device"] == "cuda:0"
+    assert details["os_name"] == "Windows"
+    assert details["gpu_name"] == "NVIDIA GeForce Dedicated GPU"
+    assert details["gpu_vram_gb"] == 6.0
+    assert details["gpu_compute_capability"] == "7.5"
+    assert details["amp_enabled"] is True
+    assert details["clear_cuda_cache_per_fold"] is True
+
+    # Validate generated paper declaration text
+    assert "All deep anomaly detection benchmarks were executed on a Windows system" in declaration
+    assert "6.0 GB VRAM" in declaration
+    assert "Compute Capability 7.5" in declaration
+    assert "FP16 Automatic Mixed Precision (AMP)" in declaration
+    assert "capped batch size of 128" in declaration
+    assert "scikit-learn and SciPy LAPACK routines" in declaration

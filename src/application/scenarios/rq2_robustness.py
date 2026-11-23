@@ -40,6 +40,7 @@ from src.domain.ports.experiment_ports import (
 )
 from src.domain.ports.hardware_telemetry_ports import HardwareTelemetryPort
 from src.domain.ports.model_ports import ModelAdapterFactoryPort
+from src.shared_helpers.hardware_resolver import collect_hardware_declaration
 from src.shared_helpers.quantile_calibration import compute_quantile_threshold
 
 
@@ -196,6 +197,7 @@ class RQ2RobustnessUseCase:
                 all_statistical_reports.extend(statistical_reports)
 
                 # Persist per-stressor results
+                hw_details, hw_declaration = collect_hardware_declaration(bundle.hardware)
                 setup_metadata = {
                     "rq_id": bundle.scenario.rq_id,
                     "scenario": bundle.scenario.scenario_name,
@@ -209,6 +211,9 @@ class RQ2RobustnessUseCase:
                     "n_splits": bundle.protocol.n_splits,
                     "seeds": list(bundle.protocol.stochastic_seeds),
                     "base_seed": bundle.protocol.base_seed,
+                    "hardware_profile": bundle.hardware.name,
+                    "hardware_details": hw_details,
+                    "hardware_declaration": hw_declaration,
                 }
                 saved_files = self.result_store.save_rq2_results(
                     run_dir=stressor_run_dir,
@@ -530,6 +535,13 @@ class RQ2RobustnessUseCase:
                             f"level {noise_level}: {unit.error_message}"
                         )
                     gc.collect()
+                    if bundle.hardware.clear_cuda_cache_per_fold and "cuda" in bundle.hardware.device:
+                        try:
+                            import torch
+                            if torch.cuda.is_available():
+                                torch.cuda.empty_cache()
+                        except Exception:
+                            pass
 
         return units
 

@@ -427,10 +427,14 @@ class FileExperimentResultStore:
         )
         artifacts["statistical_tests_json"] = str(stat_json_path)
 
-        # 6. run_metadata.json
+        # 6. run_metadata.json and statistic/run_setup.json
+        meta_content = json.dumps(setup_metadata, indent=2)
         meta_path = root / "run_metadata.json"
-        meta_path.write_text(json.dumps(setup_metadata, indent=2), encoding="utf-8")
+        meta_path.write_text(meta_content, encoding="utf-8")
+        setup_json_path = stat_dir / "run_setup.json"
+        setup_json_path.write_text(meta_content, encoding="utf-8")
         artifacts["run_metadata"] = str(meta_path)
+        artifacts["run_setup_json"] = str(setup_json_path)
         artifacts["figures_dir"] = str(figures_dir)
 
         return artifacts
@@ -661,9 +665,13 @@ class FileExperimentResultStore:
         artifacts[f"{stressor_name}_stat_tests_csv"] = str(stat_csv_path)
 
         # 5. Metadata
+        meta_content = json.dumps(setup_metadata, indent=2)
         meta_path = root / "setup_metadata.json"
-        meta_path.write_text(json.dumps(setup_metadata, indent=2), encoding="utf-8")
+        meta_path.write_text(meta_content, encoding="utf-8")
+        setup_json_path = stat_dir / "run_setup.json"
+        setup_json_path.write_text(meta_content, encoding="utf-8")
         artifacts[f"{stressor_name}_metadata"] = str(meta_path)
+        artifacts[f"{stressor_name}_run_setup_json"] = str(setup_json_path)
         artifacts["figures_dir"] = str(figures_dir)
 
         return artifacts

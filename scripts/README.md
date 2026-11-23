@@ -8,7 +8,9 @@ This directory contains composable CLI runners and observability tools for the S
 | :--- | :--- |
 | `scripts/run_rq1.py` | Run the **RQ1 Effectiveness Benchmark** (leak-free K-fold CV, multi-seed evaluation, `(1 - nu)` quantile calibration, Friedman/Nemenyi/Holm-Wilcoxon tests, statistical plots, and Terminal 1 logs). |
 | `scripts/run_rq2.py` | Run the **RQ2 Robustness Benchmark** (noise stress tests: irrelevant features, duplicate features, and training label contamination across noise ratios; degradation curves, retention rates, and high-stress Friedman/Nemenyi tests). |
+| `scripts/regenerate_figures.py` | **Standalone figure generator** to re-render publication-quality figures (degradation curves, heatmaps, CD diagrams, score boxplots) into `new-figures/` from existing output directories without refitting models. |
 | `scripts/run_dashboard.py` | Launch **Terminal 2 Live Rich Dashboard** showing overall completion, per-model success %, dataset progress, and `SFF_OD` vs. best baseline comparisons configured via `configs/external/dashboard.yaml`. |
+| `scripts/run_windows_experiment.cmd` / `.ps1` | **Windows one-click runner** with automatic UTF-8 console, PyTorch `expandable_segments:True` allocator, and `nvidia_cuda_6gb` profile for 6GB VRAM cards. |
 | `scripts/preview_observability.py` | Simulate a fast Terminal 1 run without fitting real models (useful for testing logging formatting and dashboard layout). |
 | `scripts/generate_synthetic.py` | Generate synthetic tabular benchmark datasets for robustness/scalability experiments. |
 
@@ -298,10 +300,13 @@ outputs/RQ2/{run_id}/
 │       ├── statistical_tests.csv                      # Friedman & Nemenyi CD tests at maximum noise stress
 │       ├── statistical_tests.json                     # Structured test results and pairwise comparisons
 │       └── figures/
-│           ├── irrelevant_features_degradation_aucpr.png    # Multi-model degradation curve (AUCPR)
-│           ├── irrelevant_features_degradation_aucroc.png   # Multi-model degradation curve (AUCROC)
-│           ├── irrelevant_features_degradation_f1.png       # Multi-model degradation curve (F1)
-│           └── cd_diagram_high_stress_aucpr.png             # Critical Difference at max noise stress
+│           ├── irrelevant_features_aucpr_degradation.png    # Multi-model degradation curve (AUCPR)
+│           ├── irrelevant_features_aucroc_degradation.png   # Multi-model degradation curve (AUCROC)
+│           ├── irrelevant_features_f1_degradation.png       # Multi-model degradation curve (F1)
+│           ├── irrelevant_features_aucpr_heatmap.png        # Performance heatmap (Oy: Models, Ox: Noise Ratio)
+│           ├── irrelevant_features_aucroc_heatmap.png       # Performance heatmap (Oy: Models, Ox: Noise Ratio)
+│           ├── irrelevant_features_f1_heatmap.png           # Performance heatmap (Oy: Models, Ox: Noise Ratio)
+│           └── high_stress_cd_irrelevant_features_aucpr.png # Demsar Critical Difference diagram at max noise stress
 ├── duplicate_features/
 │   └── ...
 └── label_contamination/
@@ -312,3 +317,41 @@ outputs/RQ2/{run_id}/
 - **Noise Summary (`*_noise_summary.csv`)**: Averages AUCPR, AUCROC, F1, MCC, accuracy, and runtime across datasets for each noise level.
 - **Degradation Summary (`*_degradation_summary.csv`)**: Computes metric delta ($\Delta = \text{metric}_{\text{noise}} - \text{metric}_{\text{baseline}}$) and retention rate ($\text{Retention} = \frac{\text{metric}_{\text{noise}}}{\text{metric}_{\text{baseline}}}$) relative to uncorrupted data ($\text{noise} = 0$).
 - **High-Stress Statistical Evaluation**: Friedman and Nemenyi tests evaluate model rankings at the highest noise stress level to assess whether SFF-OD maintains statistically significant superiority when data is corrupted.
+
+---
+
+## Standalone Figure Re-generation (`scripts/regenerate_figures.py`)
+
+When styling, colors, colormaps, axis scaling, or CD diagrams need refinement, use `scripts/regenerate_figures.py` to re-render publication-quality figures directly from existing output CSVs and JSONs **without re-running model training or statistical tests**.
+
+### Key Figure Capabilities:
+1. **Clean Degradation Curves**:
+   - Standard deviation shading bands are omitted so lines and markers remain crisp, distinct, and uncluttered.
+   - **Dynamic Oy (Y-axis) Scaling**: Automatically spans $[ \max(0, \text{min} - 5\%), \min(1, \text{max} + 5\%) ]$ across all evaluated models and noise levels, fully utilizing vertical canvas space instead of squishing curves into $[0, 1]$.
+   - **Categorical Ox (X-axis) Spacing**: Formats ratios as clean percentages (`0%`, `1%`, `5%`, `10%`, `25%`, `50%`) and duplicate factors as multipliers (`1×`, `2×`...). Discrete equidistant columns prevent tick label collisions (e.g., `0.00` and `0.01`).
+2. **Performance Heatmaps**:
+   - **Oy**: Models (sorted with top-performing models at the top).
+   - **Ox**: Noise ratios or stress levels.
+   - **Colormap**: `RdYlGn` (Green = High performance, Yellow = Medium, Red = Low performance).
+   - Contrast-aware numeric annotations inside each cell (white text on dark green/red, black on yellow).
+3. **True Demsar Critical Difference (CD) Diagrams**:
+   - Replicates the publication-quality Demšar layout: rank axis, best half on the right, worst half on the left, drop lines, Nemenyi critical difference indicator bar, and horizontal clique bars linking non-significantly different models.
+4. **Target Directory (`new-figures/`)**:
+   - By default, newly generated figures are placed in `<run-dir>/[<stressor>/]new-figures/`, leaving existing experiment artifacts untouched.
+
+### Usage Examples:
+
+```bash
+# Re-generate all figures for an RQ2 run (processes all stressors found in the run)
+.venv/bin/python scripts/regenerate_figures.py --rq RQ2 --run-dir outputs/RQ2/20261123_113056
+
+# Re-generate figures for a single isolated stressor folder
+.venv/bin/python scripts/regenerate_figures.py --rq RQ2 --run-dir outputs/RQ2/20261123_113056/irrelevant_features
+
+# Re-generate figures and redirect them to a custom output directory
+.venv/bin/python scripts/regenerate_figures.py --rq RQ2 --run-dir outputs/RQ2/20261123_113056 --figures-dir custom_paper_figures/
+
+# Re-generate figures for an RQ1 run (Demsar CD diagrams & score boxplots)
+.venv/bin/python scripts/regenerate_figures.py --rq RQ1 --run-dir outputs/RQ1/20261119_120900
+```
+

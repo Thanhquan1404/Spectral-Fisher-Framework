@@ -47,10 +47,14 @@ def test_default_config_schema_and_generic_profiles() -> None:
     assert cfg["protocol"]["preprocessing"]["fit_on_train_only"] is True
 
     profiles = cfg["hardware"]["profiles"]
-    assert set(profiles.keys()) == {"cpu_only", "apple_silicon_mps", "nvidia_cuda"}
+    assert set(profiles.keys()) == {"cpu_only", "apple_silicon_mps", "nvidia_cuda", "nvidia_cuda_6gb"}
     assert profiles["nvidia_cuda"]["device"] == "cuda:0"
     assert profiles["nvidia_cuda"]["amp_enabled"] is True
     assert profiles["nvidia_cuda"]["vram_limit_gb"] == 8.0
+    assert profiles["nvidia_cuda_6gb"]["device"] == "cuda:0"
+    assert profiles["nvidia_cuda_6gb"]["amp_enabled"] is True
+    assert profiles["nvidia_cuda_6gb"]["vram_limit_gb"] == 5.2
+    assert profiles["nvidia_cuda_6gb"]["max_deep_batch_size"] == 128
 
 
 def test_classical_dataset_pools_match_adbench_on_disk() -> None:

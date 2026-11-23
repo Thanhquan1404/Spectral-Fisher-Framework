@@ -65,7 +65,7 @@ When `src/shared_helpers/config_loader.py` resolves a benchmark run, values merg
 
 | Section | Key | Meaning |
 | --- | --- | --- |
-| `hardware` | `active_profile` | `"auto"` (detects NVIDIA CUDA -> Apple MPS -> CPU) or explicit `"cpu_only"`, `"apple_silicon_mps"`, `"nvidia_cuda"`. |
+| `hardware` | `active_profile` | `"auto"` (detects NVIDIA CUDA -> Apple MPS -> CPU) or explicit `"cpu_only"`, `"apple_silicon_mps"`, `"nvidia_cuda"`, `"nvidia_cuda_6gb"`. |
 | `hardware` | `classical_models_force_cpu` | Keeps spectral/classical detectors on CPU even when deep models use CUDA or MPS. |
 | `hardware.profiles.<name>` | `device`, `vram_limit_gb`, `amp_enabled`, `max_deep_batch_size`, `pin_memory`, `clear_cuda_cache_per_fold`, `mps_fallback_to_cpu` | Per-resource execution constraints (e.g., `vram_limit_gb: 8.0` and AMP `fp16` on NVIDIA CUDA GPUs). |
 | `protocol` | `n_splits`, `stratified` | Cross-validation fold count (`5`) and stratification flag. |

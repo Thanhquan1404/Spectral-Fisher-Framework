@@ -121,6 +121,8 @@ def _dict_to_state(raw: Mapping[str, Any]) -> ProgressState:
         scaler=str(setup_raw.get("scaler", "StandardScaler")),
         output_dir=str(setup_raw.get("output_dir", "outputs/experiments")),
         log_path=str(setup_raw.get("log_path", "")),
+        hardware_details=dict(setup_raw.get("hardware_details", {})),
+        hardware_declaration=str(setup_raw.get("hardware_declaration", "")),
     )
 
     cursor_raw = raw.get("cursor", {})

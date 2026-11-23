@@ -21,6 +21,15 @@ runs:
       - "model/classical_baselines.yaml"
       - "model/deep_baselines.yaml"
 
+  rq2_robustness:
+    scenario_config: "scenario/rq2_robustness.yaml"
+    data_config: "adbench/classical_selected_19.yaml"
+    model_configs:
+      - "model/sff_od.yaml"
+      - "model/spectral_baselines.yaml"
+      - "model/classical_baselines.yaml"
+      - "model/deep_baselines.yaml"
+
   rq2_selected_19:
     scenario_config: "scenario/rq2_robustness.yaml"
     data_config: "adbench/classical_selected_19.yaml"
