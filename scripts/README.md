@@ -7,6 +7,7 @@ This directory contains composable CLI runners and observability tools for the S
 | Script | Purpose |
 | :--- | :--- |
 | `scripts/run_rq1.py` | Run the **RQ1 Effectiveness Benchmark** (leak-free K-fold CV, multi-seed evaluation, `(1 - nu)` quantile calibration, Friedman/Nemenyi/Holm-Wilcoxon tests, statistical plots, and Terminal 1 logs). |
+| `scripts/run_rq2.py` | Run the **RQ2 Robustness Benchmark** (noise stress tests: irrelevant features, duplicate features, and training label contamination across noise ratios; degradation curves, retention rates, and high-stress Friedman/Nemenyi tests). |
 | `scripts/run_dashboard.py` | Launch **Terminal 2 Live Rich Dashboard** showing overall completion, per-model success %, dataset progress, and `SFF_OD` vs. best baseline comparisons configured via `configs/external/dashboard.yaml`. |
 | `scripts/preview_observability.py` | Simulate a fast Terminal 1 run without fitting real models (useful for testing logging formatting and dashboard layout). |
 | `scripts/generate_synthetic.py` | Generate synthetic tabular benchmark datasets for robustness/scalability experiments. |
@@ -163,3 +164,151 @@ outputs/RQ1/{run_time_id}/
 - `aucroc`, `aucpr`, `accuracy`, `f1`, `precision`, `recall` are strictly stored in `[0, 1]`.
 - `mcc` (Matthews Correlation Coefficient) is strictly stored in `[-1, 1]`.
 - Timing fields (`time_train`, `time_test`, `time_total`) are reported in seconds; memory fields (`peak_memory_mb`, `memory_delta_mb`) are reported in MiB.
+
+---
+
+## Clean RQ2 Robustness Execution Modes (`scripts/run_rq2.py`)
+
+RQ2 investigates detector resilience against three distinct noise stressors:
+1. **Irrelevant Features (`irrelevant_features`)**: Gaussian noise features drawn from $\mathcal{N}(0, 1)$ appended to the feature space at ratios $\{0\%, 10\%, 25\%, 50\%\}$.
+2. **Duplicate Features (`duplicate_features`)**: Existing informative features randomly cloned $\{1\times, 2\times, 4\times\}$ to test susceptibility to collinearity.
+3. **Training Label Contamination (`label_contamination`)**: Unlabeled anomaly contamination injected into the training set at ratios $\{0\%, 5\%, 10\%, 15\%, 20\%\}$, violating clean-nominal assumptions.
+
+### 1. Quick Smoke Mode (fast verification)
+Run a fast smoke test on 1 dataset, 1 model, and 2 noise levels:
+```bash
+.venv/bin/python scripts/run_rq2.py \
+  --preset experiment/quick_smoke.yaml \
+  --models SFF_OD \
+  --datasets 14_glass \
+  --stressor irrelevant_features \
+  --noise-levels 0.0 0.25 \
+  --n-splits 2 \
+  --no-figures
+```
+
+### 2. Paper Preset Modes (`paper_rq1_to_rq6.yaml`)
+Execute the full multi-stressor suite across the 19 selected datasets or the complete 47 classical datasets:
+```bash
+# Curated 19 ADBench classical datasets across all 3 stressors
+.venv/bin/python scripts/run_rq2.py --preset experiment/paper_rq1_to_rq6.yaml --run-name rq2_selected_19
+
+# Complete 47 ADBench classical datasets across all 3 stressors
+.venv/bin/python scripts/run_rq2.py --preset experiment/paper_rq1_to_rq6.yaml --run-name rq2_all_47
+```
+
+### 3. Focused Single Stressor & Noise Level Overrides
+Isolate one specific noise stressor or customize the evaluation grid via CLI:
+```bash
+# Evaluate only irrelevant noise features with custom noise ratios
+.venv/bin/python scripts/run_rq2.py \
+  --preset experiment/paper_rq1_to_rq6.yaml \
+  --run-name rq2_selected_19 \
+  --stressor irrelevant_features \
+  --noise-levels 0.0 0.10 0.25 0.50
+
+# Evaluate duplicate features collinearity stress
+.venv/bin/python scripts/run_rq2.py \
+  --preset experiment/paper_rq1_to_rq6.yaml \
+  --run-name rq2_selected_19 \
+  --stressor duplicate_features \
+  --noise-levels 1 2 4
+
+# Evaluate training contamination resilience
+.venv/bin/python scripts/run_rq2.py \
+  --preset experiment/paper_rq1_to_rq6.yaml \
+  --run-name rq2_selected_19 \
+  --stressor label_contamination \
+  --noise-levels 0.0 0.05 0.10 0.15 0.20
+```
+
+### 4. SFF-OD Evolution Robustness Modes (`--evolution`)
+Benchmark the resilience of the 4 SFF-OD evolution variants under noise stress. In generated figures, each SFF-OD variant is automatically rendered with its distinct canonical color:
+- **`SFF_OD`** (v1.0): Canonical Emerald Green (`#15803d`, circle marker)
+- **`SFF_OD_v1_2`** (v1.2): Royal Blue (`#2563eb`, triangle up marker)
+- **`SFF_OD_v2`** (v2.0): Vivid Purple (`#9333ea`, diamond marker)
+- **`SFF_OD_v2_2`** (v2.2): Vivid Orange (`#ea580c`, triangle down marker)
+
+```bash
+# Evaluate all 4 SFF-OD evolution variants under irrelevant noise features
+.venv/bin/python scripts/run_rq2.py \
+  --preset experiment/paper_rq1_to_rq6.yaml \
+  --run-name rq2_selected_19 \
+  --evolution all \
+  --models SFF_OD SFF_OD_v1_2 SFF_OD_v2 SFF_OD_v2_2 \
+  --stressor irrelevant_features
+
+# Quick smoke test comparing all evolution models under contamination
+.venv/bin/python scripts/run_rq2.py \
+  --preset experiment/quick_smoke.yaml \
+  --evolution all \
+  --models SFF_OD SFF_OD_v1_2 SFF_OD_v2 SFF_OD_v2_2 \
+  --datasets 14_glass \
+  --stressor label_contamination \
+  --noise-levels 0.0 0.10 \
+  --n-splits 2
+```
+
+---
+
+## CLI Parameter Reference (`scripts/run_rq2.py`)
+
+| Parameter | Default | Description |
+| :--- | :--- | :--- |
+| `--config-root` | `configs` | Root directory containing configuration YAMLs. |
+| `--preset` | `experiment/paper_rq1_to_rq6.yaml` | Experiment preset YAML relative to `--config-root`. |
+| `--run-name` | `rq2_robustness` | Sub-run preset key (`rq2_selected_19`, `rq2_all_47`, `rq2_robustness`). |
+| `--stressor` | `None` | Filter execution to a single stressor (`irrelevant_features`, `duplicate_features`, `label_contamination`). Default: run all configured stressors. |
+| `--noise-levels` | `None` | Override noise ratios/factors for the selected stressor (e.g. `0.0 0.10 0.25 0.50` or `1 2 4`). |
+| `--evolution` | `None` | Inject SFF-OD evolution models into the benchmark roster (`sff_v1_2`, `sff_v2`, `sff_v2_2`, or `all`). |
+| `--models` | `None` | Filter to specific configured model names (e.g. `SFF_OD DVM_AD KNFST`). |
+| `--datasets` | `None` | Filter to specific dataset stems (e.g. `2_annthyroid 14_glass`). |
+| `--hardware` | `None` | Hardware profile (`auto`, `cpu_dev`, `mac_m4_mps`, `rtx3090_cuda`). |
+| `--scaler` | `None` | Preprocessing scaler (`StandardScaler`, `RobustScaler`, `MinMaxScaler`). |
+| `--nu` | `0.1` (from config) | Quantile calibration parameter $\nu \in (0, 1)$ computed on nominal training scores. |
+| `--n-splits` | `5` (from config) | Number of stratified CV folds (`>= 2`). |
+| `--seeds` | `42..46` (from config) | Stochastic model evaluation seeds. |
+| `--max-samples` | from preset | Sample cap per dataset (`> 0`), or `0` for full datasets. |
+| `--run-id` | UTC `YYYYMMDD_HHMMSS` | Custom run identifier for output and log directories. |
+| `--output-dir` | `outputs` | Base output directory (`{output-dir}/RQ2/{run_id}/{stressor}/`). |
+| `--log-dir` | `logs` | Directory for execution logs (`rq2_{run_id}.log`). |
+| `--snapshot` | `logs/progress_state.json` | JSON snapshot path watched by Terminal 2 dashboard. |
+| `--no-figures` | `False` | Skip exporting PNG degradation curves and high-stress CD bar charts. |
+| `--no-archive` | `False` | Skip archiving `progress_state.json` into the run output root. |
+| `--fail-fast` | `False` | Abort immediately on the first failed unit instead of continuing. |
+
+---
+
+## RQ2 Output Directory Hierarchy (`outputs/RQ2/{run_id}/{stressor}`)
+
+RQ2 organizes experimental outputs by `run_id` first, grouping all evaluated stressors of that run cleanly underneath:
+
+```text
+outputs/RQ2/{run_id}/
+├── progress_state.json                                # Archived final dashboard state
+├── irrelevant_features/
+│   ├── folds/
+│   │   ├── SFF_OD_rq2_experiment.csv                  # Raw per-(dataset, noise_level, fold, seed) metrics
+│   │   ├── DVM_AD_rq2_experiment.csv
+│   │   └── ...
+│   └── statistic/
+│       ├── run_setup.json                             # Experiment configuration metadata
+│       ├── irrelevant_features_noise_summary.csv      # Mean & std metrics per (model, noise_level) across datasets
+│       ├── irrelevant_features_degradation_summary.csv# Performance delta & retention rate relative to baseline
+│       ├── statistical_tests.csv                      # Friedman & Nemenyi CD tests at maximum noise stress
+│       ├── statistical_tests.json                     # Structured test results and pairwise comparisons
+│       └── figures/
+│           ├── irrelevant_features_degradation_aucpr.png    # Multi-model degradation curve (AUCPR)
+│           ├── irrelevant_features_degradation_aucroc.png   # Multi-model degradation curve (AUCROC)
+│           ├── irrelevant_features_degradation_f1.png       # Multi-model degradation curve (F1)
+│           └── cd_diagram_high_stress_aucpr.png             # Critical Difference at max noise stress
+├── duplicate_features/
+│   └── ...
+└── label_contamination/
+    └── ...
+```
+
+**Key Metric Summaries & Retention Rates:**
+- **Noise Summary (`*_noise_summary.csv`)**: Averages AUCPR, AUCROC, F1, MCC, accuracy, and runtime across datasets for each noise level.
+- **Degradation Summary (`*_degradation_summary.csv`)**: Computes metric delta ($\Delta = \text{metric}_{\text{noise}} - \text{metric}_{\text{baseline}}$) and retention rate ($\text{Retention} = \frac{\text{metric}_{\text{noise}}}{\text{metric}_{\text{baseline}}}$) relative to uncorrupted data ($\text{noise} = 0$).
+- **High-Stress Statistical Evaluation**: Friedman and Nemenyi tests evaluate model rankings at the highest noise stress level to assess whether SFF-OD maintains statistically significant superiority when data is corrupted.

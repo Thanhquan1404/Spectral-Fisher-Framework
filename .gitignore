@@ -80,6 +80,7 @@ node_modules
 templates
 reports
 
+combined
 outputs
 .DS_Store
 zip-unignored.sh

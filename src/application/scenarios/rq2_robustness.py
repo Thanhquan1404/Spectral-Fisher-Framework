@@ -1,0 +1,618 @@
+"""Application use case orchestrating clean RQ2 robustness benchmark execution across data stressors."""
+
+from __future__ import annotations
+
+import gc
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from src.application.services.fold_preparation import (
+    aggregate_rq2_noise_summaries,
+    aggregate_total_summaries,
+    compute_rq2_degradation_summaries,
+    filter_normal_inliers,
+    normalize_stat_metric_names,
+    resolve_seeds_for_model,
+)
+from src.application.services.progress_tracker import ProgressTracker
+from src.domain.entities.experiment_config import ExperimentBundle, ModelSpec
+from src.domain.entities.experiment_results import (
+    DataFold,
+    RQ1UnitResult,
+    RQ2DegradationSummary,
+    RQ2NoiseLevelSummary,
+    RQ2RunSummary,
+    RQ2UnitResult,
+    StatisticalTestReport,
+    UnitResourceMetrics,
+)
+from src.domain.ports.experiment_ports import (
+    CVSplitterPort,
+    DataRepositoryPort,
+    MetricEvaluatorPort,
+    NoiseInjectorPort,
+    PreprocessorPort,
+    ReportingPort,
+    ResourceTrackerPort,
+    ResultPersistencePort,
+    StatisticalTestPort,
+)
+from src.domain.ports.hardware_telemetry_ports import HardwareTelemetryPort
+from src.domain.ports.model_ports import ModelAdapterFactoryPort
+from src.shared_helpers.quantile_calibration import compute_quantile_threshold
+
+
+@dataclass(frozen=True)
+class _StressedFold:
+    fold: DataFold
+    X_train_normal: Any
+    X_test: Any
+    y_test: Any
+    dropped_const_cols: int
+
+
+class RQ2RobustnessUseCase:
+    """Executes leak-free RQ2 benchmark across data stressors, noise levels, models, folds, and seeds."""
+
+    def __init__(
+        self,
+        *,
+        data_repository: DataRepositoryPort,
+        cv_splitter: CVSplitterPort,
+        preprocessor: PreprocessorPort,
+        noise_injector: NoiseInjectorPort,
+        model_factory: ModelAdapterFactoryPort,
+        resource_tracker: ResourceTrackerPort,
+        metric_evaluator: MetricEvaluatorPort,
+        statistical_tester: StatisticalTestPort,
+        result_store: ResultPersistencePort,
+        reporting: ReportingPort | None = None,
+        hardware_tracker: HardwareTelemetryPort | None = None,
+    ) -> None:
+        self.data_repository = data_repository
+        self.cv_splitter = cv_splitter
+        self.preprocessor = preprocessor
+        self.noise_injector = noise_injector
+        self.model_factory = model_factory
+        self.resource_tracker = resource_tracker
+        self.metric_evaluator = metric_evaluator
+        self.statistical_tester = statistical_tester
+        self.result_store = result_store
+        self.reporting = reporting
+        self.hardware_tracker = hardware_tracker
+
+    def execute(
+        self,
+        bundle: ExperimentBundle,
+        *,
+        run_id: str,
+        tracker: ProgressTracker | None = None,
+        render_figures: bool = True,
+        fail_fast: bool = False,
+        selected_stressor: str | None = None,
+    ) -> RQ2RunSummary:
+        """Run the full RQ2 robustness workflow across stressors, persist tables/figures, and return summary."""
+        configured_stressors = bundle.scenario.stressors
+        stressor_names: list[str] = []
+        if selected_stressor:
+            if selected_stressor not in configured_stressors:
+                raise ValueError(
+                    f"Selected stressor {selected_stressor!r} not in configured stressors: "
+                    f"{list(configured_stressors.keys())}"
+                )
+            stressor_names = [selected_stressor]
+        else:
+            stressor_names = [
+                name for name, cfg in configured_stressors.items() if cfg.get("enabled", True)
+            ]
+
+        if not stressor_names:
+            raise ValueError("No active stressors found to execute for RQ2.")
+
+        if tracker is not None:
+            tracker.start()
+
+        all_unit_results: list[RQ2UnitResult] = []
+        all_noise_summaries: list[RQ2NoiseLevelSummary] = []
+        all_degradation_summaries: list[RQ2DegradationSummary] = []
+        all_statistical_reports: list[StatisticalTestReport] = []
+        all_artifact_paths: dict[str, str] = {}
+
+        try:
+            for stressor_name in stressor_names:
+                stressor_cfg = configured_stressors[stressor_name]
+                noise_levels: list[float] = [
+                    float(lvl)
+                    for lvl in (stressor_cfg.get("ratios") or stressor_cfg.get("factors") or [0.0])
+                ]
+
+                stressor_run_dir = str(
+                    Path(bundle.paths.outputs_experiments_dir)
+                    / bundle.scenario.rq_id
+                    / run_id
+                    / stressor_name
+                )
+
+                stressor_units: list[RQ2UnitResult] = []
+                for noise_level in noise_levels:
+                    level_units = self._run_noise_level(
+                        bundle=bundle,
+                        run_id=run_id,
+                        stressor_name=stressor_name,
+                        noise_level=noise_level,
+                        tracker=tracker,
+                        fail_fast=fail_fast,
+                    )
+                    stressor_units.extend(level_units)
+                    all_unit_results.extend(level_units)
+
+                # Aggregate stressor summaries
+                if tracker is not None:
+                    tracker.update_phase("AGGREGATING")
+                    tracker.log(
+                        "STAGE",
+                        "STAT",
+                        f"Aggregating summaries and statistical tests for stressor {stressor_name}",
+                        {"stressor": stressor_name, "units": len(stressor_units)},
+                    )
+
+                noise_summaries = aggregate_rq2_noise_summaries(stressor_units)
+                degradation_summaries = compute_rq2_degradation_summaries(noise_summaries)
+                all_noise_summaries.extend(noise_summaries)
+                all_degradation_summaries.extend(degradation_summaries)
+
+                # Statistical comparisons evaluated at maximum stress level
+                max_level = max(noise_levels)
+                high_stress_units = [u for u in stressor_units if u.noise_level == max_level]
+                # Convert to pseudo RQ1 units for total summary aggregation
+                pseudo_rq1_units = [
+                    RQ1UnitResult(
+                        run_id=u.run_id,
+                        dataset_name=u.dataset_name,
+                        model_name=u.model_name,
+                        model_family=u.model_family,
+                        deterministic=u.deterministic,
+                        fold_index=u.fold_index,
+                        seed=u.seed,
+                        threshold=u.threshold,
+                        metrics=u.metrics,
+                        resources=u.resources,
+                        status=u.status,
+                        error_message=u.error_message,
+                    )
+                    for u in high_stress_units
+                ]
+                total_summaries = aggregate_total_summaries(pseudo_rq1_units)
+                stat_metrics = normalize_stat_metric_names(bundle.scenario.metrics)
+                stat_tests = bundle.scenario.statistical_tests or ("friedman", "nemenyi", "wilcoxon")
+                statistical_reports = self.statistical_tester.analyze(
+                    total_summaries,
+                    reference_model="SFF_OD",
+                    metrics=stat_metrics,
+                    alpha=0.05,
+                    tests=stat_tests,
+                )
+                all_statistical_reports.extend(statistical_reports)
+
+                # Persist per-stressor results
+                setup_metadata = {
+                    "rq_id": bundle.scenario.rq_id,
+                    "scenario": bundle.scenario.scenario_name,
+                    "stressor": stressor_name,
+                    "noise_levels": noise_levels,
+                    "preset": bundle.preset_name,
+                    "models": list(bundle.models.keys()),
+                    "datasets": list(bundle.data_pool.active_datasets()),
+                    "scaler": bundle.protocol.preprocessing.scaler,
+                    "nu": bundle.protocol.calibration_nu,
+                    "n_splits": bundle.protocol.n_splits,
+                    "seeds": list(bundle.protocol.stochastic_seeds),
+                    "base_seed": bundle.protocol.base_seed,
+                }
+                saved_files = self.result_store.save_rq2_results(
+                    run_dir=stressor_run_dir,
+                    stressor_name=stressor_name,
+                    setup_metadata=setup_metadata,
+                    unit_results=stressor_units,
+                    noise_summaries=noise_summaries,
+                    degradation_summaries=degradation_summaries,
+                    statistical_reports=statistical_reports,
+                )
+                all_artifact_paths.update(saved_files)
+
+                # Render figures
+                if render_figures and self.reporting is not None:
+                    figs_dir = str(Path(stressor_run_dir) / "statistic" / "figures")
+                    rendered_figs = self.reporting.render_rq2_figures(
+                        figures_dir=figs_dir,
+                        stressor_name=stressor_name,
+                        noise_summaries=noise_summaries,
+                        statistical_reports=statistical_reports,
+                    )
+                    all_artifact_paths.update(rendered_figs)
+
+            if tracker is not None:
+                tracker.finish(status="COMPLETED")
+
+        except Exception as exc:
+            if tracker is not None:
+                tracker.finish(status="FAILED", error_summary=str(exc))
+            raise
+
+        succeeded = sum(1 for u in all_unit_results if u.status == "OK")
+        failed = sum(1 for u in all_unit_results if u.status != "OK")
+
+        return RQ2RunSummary(
+            run_id=run_id,
+            rq_id=bundle.scenario.rq_id,
+            preset_name=bundle.preset_name,
+            output_dir=str(Path(bundle.paths.outputs_experiments_dir) / bundle.scenario.rq_id / run_id),
+            stressors=tuple(stressor_names),
+            total_units=len(all_unit_results),
+            succeeded_units=succeeded,
+            failed_units=failed,
+            noise_summaries=tuple(all_noise_summaries),
+            degradation_summaries=tuple(all_degradation_summaries),
+            statistical_reports=tuple(all_statistical_reports),
+            artifact_paths=all_artifact_paths,
+        )
+
+    def _run_noise_level(
+        self,
+        *,
+        bundle: ExperimentBundle,
+        run_id: str,
+        stressor_name: str,
+        noise_level: float,
+        tracker: ProgressTracker | None,
+        fail_fast: bool,
+    ) -> list[RQ2UnitResult]:
+        active_datasets = bundle.data_pool.active_datasets()
+        units: list[RQ2UnitResult] = []
+
+        for ds_idx, ds_name in enumerate(active_datasets, start=1):
+            if self.hardware_tracker is not None:
+                self.hardware_tracker.check_safety_tripwires()
+
+            protocol = bundle.protocol
+            try:
+                loaded = self.data_repository.load_dataset(
+                    bundle.data_pool.subdir,
+                    ds_name,
+                    max_samples=bundle.data_pool.max_samples,
+                    seed=protocol.base_seed,
+                )
+                folds = self.cv_splitter.split_stratified(
+                    loaded.X,
+                    loaded.y,
+                    n_splits=protocol.n_splits,
+                    shuffle=protocol.stratified,
+                    seed=protocol.base_seed,
+                )
+            except Exception as exc:
+                if fail_fast:
+                    raise
+                # Dataset level failure across models
+                for model_name, model_spec in bundle.models.items():
+                    for fold_i in range(1, protocol.n_splits + 1):
+                        for seed in resolve_seeds_for_model(model_spec, protocol):
+                            failed_unit = RQ2UnitResult(
+                                run_id=run_id,
+                                dataset_name=ds_name,
+                                model_name=model_name,
+                                model_family=model_spec.family,
+                                deterministic=model_spec.deterministic,
+                                stressor=stressor_name,
+                                noise_level=noise_level,
+                                fold_index=fold_i,
+                                seed=seed,
+                                status="FAILED",
+                                error_message=f"Dataset split failed on {ds_name}: {exc}",
+                            )
+                            units.append(failed_unit)
+                            if tracker is not None:
+                                tracker.begin_step(
+                                    model_name=model_name,
+                                    model_index=1,
+                                    model_family=model_spec.family,
+                                    fold_index=fold_i,
+                                    fold_total=protocol.n_splits,
+                                    seed=seed,
+                                    seed_index=1,
+                                    seed_total=1,
+                                    phase="SKIPPED",
+                                )
+                                tracker.record_unit_failure(error_message=str(exc))
+                continue
+
+            sweep_label = f"{stressor_name}:{noise_level:g}"
+            if tracker is not None:
+                tracker.begin_dataset(
+                    dataset_name=loaded.name,
+                    dataset_index=ds_idx,
+                    n_samples=loaded.n_samples,
+                    n_features=loaded.n_features,
+                    outlier_count=loaded.outlier_count,
+                    sweep_label=sweep_label,
+                )
+
+            prepared_folds = self._prepare_stressed_folds(
+                folds=folds,
+                stressor_name=stressor_name,
+                noise_level=noise_level,
+                scaler_name=protocol.preprocessing.scaler,
+                base_seed=protocol.base_seed,
+            )
+
+            ds_units = self._run_models_on_folds(
+                bundle=bundle,
+                run_id=run_id,
+                dataset_name=loaded.name,
+                stressor_name=stressor_name,
+                noise_level=noise_level,
+                prepared_folds=prepared_folds,
+                tracker=tracker,
+                fail_fast=fail_fast,
+            )
+            units.extend(ds_units)
+
+        return units
+
+    def _prepare_stressed_folds(
+        self,
+        *,
+        folds: list[DataFold],
+        stressor_name: str,
+        noise_level: float,
+        scaler_name: str,
+        base_seed: int,
+    ) -> list[_StressedFold]:
+        prepared: list[_StressedFold] = []
+        for fold in folds:
+            fold_seed = base_seed + fold.fold_index
+
+            if stressor_name == "irrelevant_features":
+                X_tr_noisy, X_te_noisy, _ = self.noise_injector.inject_irrelevant_features(
+                    fold.X_train,
+                    fold.X_test,
+                    noise_ratio=float(noise_level),
+                    seed=fold_seed,
+                )
+                X_tr_norm = filter_normal_inliers(X_tr_noisy, fold.y_train)
+                X_tr_clean, X_te_clean, n_dropped = self.preprocessor.fit_transform_fold(
+                    X_tr_norm,
+                    X_te_noisy,
+                    scaler_name=scaler_name,
+                    seed=base_seed,
+                    drop_constant=True,
+                )
+                prepared.append(
+                    _StressedFold(
+                        fold=fold,
+                        X_train_normal=X_tr_clean,
+                        X_test=X_te_clean,
+                        y_test=fold.y_test,
+                        dropped_const_cols=n_dropped,
+                    )
+                )
+
+            elif stressor_name in ("duplicate_features", "duplicated_anomalies"):
+                X_tr_norm = filter_normal_inliers(fold.X_train, fold.y_train)
+                X_tr_clean, X_te_clean, n_dropped = self.preprocessor.fit_transform_fold(
+                    X_tr_norm,
+                    fold.X_test,
+                    scaler_name=scaler_name,
+                    seed=base_seed,
+                    drop_constant=True,
+                )
+                X_te_dup, y_te_dup = self.noise_injector.inject_duplicated_anomalies(
+                    X_te_clean,
+                    fold.y_test,
+                    duplicate_factor=int(noise_level),
+                )
+                prepared.append(
+                    _StressedFold(
+                        fold=fold,
+                        X_train_normal=X_tr_clean,
+                        X_test=X_te_dup,
+                        y_test=y_te_dup,
+                        dropped_const_cols=n_dropped,
+                    )
+                )
+
+            elif stressor_name == "label_contamination":
+                _, y_tr_flipped = self.noise_injector.inject_label_contamination(
+                    fold.X_train,
+                    fold.y_train,
+                    contamination_ratio=float(noise_level),
+                    seed=fold_seed,
+                )
+                X_tr_norm = filter_normal_inliers(fold.X_train, y_tr_flipped)
+                X_tr_clean, X_te_clean, n_dropped = self.preprocessor.fit_transform_fold(
+                    X_tr_norm,
+                    fold.X_test,
+                    scaler_name=scaler_name,
+                    seed=base_seed,
+                    drop_constant=True,
+                )
+                prepared.append(
+                    _StressedFold(
+                        fold=fold,
+                        X_train_normal=X_tr_clean,
+                        X_test=X_te_clean,
+                        y_test=fold.y_test,
+                        dropped_const_cols=n_dropped,
+                    )
+                )
+            else:
+                raise ValueError(f"Unsupported stressor name: {stressor_name!r}")
+
+        return prepared
+
+    def _run_models_on_folds(
+        self,
+        *,
+        bundle: ExperimentBundle,
+        run_id: str,
+        dataset_name: str,
+        stressor_name: str,
+        noise_level: float,
+        prepared_folds: list[_StressedFold],
+        tracker: ProgressTracker | None,
+        fail_fast: bool,
+    ) -> list[RQ2UnitResult]:
+        protocol = bundle.protocol
+        units: list[RQ2UnitResult] = []
+
+        for model_idx, (model_name, model_spec) in enumerate(bundle.models.items(), start=1):
+            seeds = resolve_seeds_for_model(model_spec, protocol)
+
+            for fold_struct in prepared_folds:
+                fold_idx = fold_struct.fold.fold_index
+                X_tr_norm = fold_struct.X_train_normal
+                X_te = fold_struct.X_test
+                y_te = fold_struct.y_test
+
+                for seed_idx, seed in enumerate(seeds, start=1):
+                    if tracker is not None:
+                        tracker.begin_step(
+                            model_name=model_name,
+                            model_index=model_idx,
+                            model_family=model_spec.family,
+                            fold_index=fold_idx,
+                            fold_total=len(prepared_folds),
+                            seed=seed,
+                            seed_index=seed_idx,
+                            seed_total=len(seeds),
+                            phase="FITTING",
+                        )
+
+                    unit = self._run_single_unit(
+                        bundle=bundle,
+                        run_id=run_id,
+                        dataset_name=dataset_name,
+                        model_name=model_name,
+                        model_spec=model_spec,
+                        stressor_name=stressor_name,
+                        noise_level=noise_level,
+                        fold_index=fold_idx,
+                        seed=seed,
+                        X_train=X_tr_norm,
+                        X_test=X_te,
+                        y_test=y_te,
+                        calibration_nu=protocol.calibration_nu,
+                    )
+                    units.append(unit)
+
+                    if tracker is not None:
+                        if unit.status == "OK" and unit.metrics is not None and unit.resources is not None:
+                            tracker.record_unit_success(
+                                aucpr=unit.metrics.aucpr,
+                                aucroc=unit.metrics.aucroc,
+                                accuracy=unit.metrics.accuracy,
+                                mcc=unit.metrics.mcc,
+                                f1=unit.metrics.f1,
+                                precision=unit.metrics.precision,
+                                recall=unit.metrics.recall,
+                                time_train=unit.resources.time_train,
+                                time_test=unit.resources.time_test,
+                                peak_memory_mb=unit.resources.peak_memory_mb,
+                                memory_delta_mb=unit.resources.memory_delta_mb,
+                            )
+                        else:
+                            tracker.record_unit_failure(error_message=unit.error_message or "Unit failed")
+
+                    if unit.status != "OK" and fail_fast:
+                        raise RuntimeError(
+                            f"Fail-fast triggered by {model_name} on {dataset_name} "
+                            f"fold {fold_idx} seed {seed} stressor {stressor_name} "
+                            f"level {noise_level}: {unit.error_message}"
+                        )
+                    gc.collect()
+
+        return units
+
+    def _run_single_unit(
+        self,
+        *,
+        bundle: ExperimentBundle,
+        run_id: str,
+        dataset_name: str,
+        model_name: str,
+        model_spec: ModelSpec,
+        stressor_name: str,
+        noise_level: float,
+        fold_index: int,
+        seed: int,
+        X_train: Any,
+        X_test: Any,
+        y_test: Any,
+        calibration_nu: float,
+    ) -> RQ2UnitResult:
+        try:
+            n_features = int(X_train.shape[1] if hasattr(X_train, "shape") else len(X_train[0]))
+            detector = self.model_factory.create_detector(
+                model_spec,
+                hardware=bundle.hardware,
+                seed=seed,
+                params_override={
+                    "in_features": n_features,
+                    "n_features": n_features,
+                },
+            )
+
+            # Measure fit
+            _, time_train, peak_fit, delta_fit = self.resource_tracker.measure_call(
+                lambda: detector.fit(X_train)
+            )
+
+            # Predict on nominal training data for quantile calibration
+            train_score_fn = getattr(detector, "training_scores", detector.decision_function)
+            train_scores = train_score_fn(X_train)
+            threshold = compute_quantile_threshold(train_scores, calibration_nu=calibration_nu)
+
+            # Measure inference
+            test_scores, time_test, peak_test, delta_test = self.resource_tracker.measure_call(
+                lambda: detector.decision_function(X_test)
+            )
+
+            metrics = self.metric_evaluator.evaluate(y_test, test_scores, threshold=threshold)
+            resources = UnitResourceMetrics(
+                time_train=time_train,
+                time_test=time_test,
+                time_total=time_train + time_test,
+                peak_memory_mb=max(peak_fit, peak_test),
+                memory_delta_mb=max(delta_fit, delta_test, 0.0),
+            )
+
+            return RQ2UnitResult(
+                run_id=run_id,
+                dataset_name=dataset_name,
+                model_name=model_name,
+                model_family=model_spec.family,
+                deterministic=model_spec.deterministic,
+                stressor=stressor_name,
+                noise_level=noise_level,
+                fold_index=fold_index,
+                seed=seed,
+                threshold=threshold,
+                metrics=metrics,
+                resources=resources,
+                status="OK",
+            )
+
+        except Exception as exc:
+            return RQ2UnitResult(
+                run_id=run_id,
+                dataset_name=dataset_name,
+                model_name=model_name,
+                model_family=model_spec.family,
+                deterministic=model_spec.deterministic,
+                stressor=stressor_name,
+                noise_level=noise_level,
+                fold_index=fold_index,
+                seed=seed,
+                status="FAILED",
+                error_message=str(exc),
+            )

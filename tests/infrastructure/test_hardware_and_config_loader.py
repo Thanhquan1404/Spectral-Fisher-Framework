@@ -110,6 +110,8 @@ def test_load_deep_baselines_gpu_preset() -> None:
     [
         ("rq1_selected_19", "RQ1", 16, 19),
         ("rq1_all_47", "RQ1", 16, 47),
+        ("rq2_selected_19", "RQ2", 16, 19),
+        ("rq2_all_47", "RQ2", 16, 47),
         ("rq2_robustness", "RQ2", 16, 19),
         ("rq3_synthetic", "RQ3", 16, 4),
         ("rq4_scalability", "RQ4", 16, 1),

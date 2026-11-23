@@ -17,6 +17,9 @@ from src.domain.entities.experiment_results import (
     ModelKFoldSummary,
     ModelSeedSummary,
     RQ1UnitResult,
+    RQ2DegradationSummary,
+    RQ2NoiseLevelSummary,
+    RQ2UnitResult,
     StatisticalTestReport,
 )
 
@@ -428,6 +431,239 @@ class FileExperimentResultStore:
         meta_path = root / "run_metadata.json"
         meta_path.write_text(json.dumps(setup_metadata, indent=2), encoding="utf-8")
         artifacts["run_metadata"] = str(meta_path)
+        artifacts["figures_dir"] = str(figures_dir)
+
+        return artifacts
+
+    def save_rq2_results(
+        self,
+        *,
+        run_dir: str,
+        stressor_name: str,
+        setup_metadata: dict[str, Any],
+        unit_results: Sequence[RQ2UnitResult],
+        noise_summaries: Sequence[RQ2NoiseLevelSummary],
+        degradation_summaries: Sequence[RQ2DegradationSummary],
+        statistical_reports: Sequence[StatisticalTestReport],
+    ) -> dict[str, str]:
+        root = Path(run_dir)
+        folds_dir = root / "folds"
+        stat_dir = root / "statistic"
+        figures_dir = stat_dir / "figures"
+        folds_dir.mkdir(parents=True, exist_ok=True)
+        figures_dir.mkdir(parents=True, exist_ok=True)
+
+        artifacts: dict[str, str] = {}
+
+        # 1. Per-model raw fold CSV: folds/{model}_{stressor}_rq2_experiment.csv
+        by_model: dict[str, list[RQ2UnitResult]] = defaultdict(list)
+        for unit in unit_results:
+            by_model[unit.model_name].append(unit)
+
+        fold_fields = [
+            "run_id",
+            "dataset",
+            "model",
+            "model_family",
+            "deterministic",
+            "stressor",
+            "noise_level",
+            "kfold",
+            "seed",
+            "status",
+            "threshold",
+            "aucroc",
+            "aucpr",
+            "accuracy",
+            "mcc",
+            "f1",
+            "precision",
+            "recall",
+            "time_train",
+            "time_test",
+            "time_total",
+            "peak_memory_mb",
+            "memory_delta_mb",
+            "error_message",
+        ]
+
+        for model_name, units in sorted(by_model.items()):
+            rows = []
+            for u in units:
+                m = u.metrics
+                r = u.resources
+                rows.append(
+                    {
+                        "run_id": u.run_id,
+                        "dataset": u.dataset_name,
+                        "model": u.model_name,
+                        "model_family": u.model_family,
+                        "deterministic": u.deterministic,
+                        "stressor": u.stressor,
+                        "noise_level": _fmt(u.noise_level),
+                        "kfold": u.fold_index,
+                        "seed": u.seed,
+                        "status": u.status,
+                        "threshold": _fmt(u.threshold),
+                        "aucroc": _fmt(m.aucroc if m else None),
+                        "aucpr": _fmt(m.aucpr if m else None),
+                        "accuracy": _fmt(m.accuracy if m else None),
+                        "mcc": _fmt(m.mcc if m else None),
+                        "f1": _fmt(m.f1 if m else None),
+                        "precision": _fmt(m.precision if m else None),
+                        "recall": _fmt(m.recall if m else None),
+                        "time_train": _fmt(r.time_train if r else None),
+                        "time_test": _fmt(r.time_test if r else None),
+                        "time_total": _fmt(r.time_total if r else None),
+                        "peak_memory_mb": _fmt(r.peak_memory_mb if r else None, decimals=3),
+                        "memory_delta_mb": _fmt(r.memory_delta_mb if r else None, decimals=3),
+                        "error_message": u.error_message or "",
+                    }
+                )
+            csv_path = folds_dir / f"{model_name}_{stressor_name}_rq2_experiment.csv"
+            self._write_csv(csv_path, fold_fields, rows)
+            artifacts[f"folds_{model_name}"] = str(csv_path)
+
+        # 2. statistic/{stressor}_by_noise_level_summary.csv
+        noise_fields = [
+            "model",
+            "stressor",
+            "noise_level",
+            "n_datasets",
+            "n_units",
+            "aucroc_mean",
+            "aucroc_std",
+            "aucpr_mean",
+            "aucpr_std",
+            "accuracy_mean",
+            "accuracy_std",
+            "mcc_mean",
+            "mcc_std",
+            "f1_mean",
+            "f1_std",
+            "precision_mean",
+            "precision_std",
+            "recall_mean",
+            "recall_std",
+            "time_train_mean",
+            "time_test_mean",
+            "time_total_mean",
+        ]
+        noise_rows = []
+        for s in noise_summaries:
+            noise_rows.append(
+                {
+                    "model": s.model_name,
+                    "stressor": s.stressor,
+                    "noise_level": _fmt(s.noise_level),
+                    "n_datasets": s.n_datasets,
+                    "n_units": s.n_units,
+                    "aucroc_mean": _fmt(s.aucroc_mean),
+                    "aucroc_std": _fmt(s.aucroc_std),
+                    "aucpr_mean": _fmt(s.aucpr_mean),
+                    "aucpr_std": _fmt(s.aucpr_std),
+                    "accuracy_mean": _fmt(s.accuracy_mean),
+                    "accuracy_std": _fmt(s.accuracy_std),
+                    "mcc_mean": _fmt(s.mcc_mean),
+                    "mcc_std": _fmt(s.mcc_std),
+                    "f1_mean": _fmt(s.f1_mean),
+                    "f1_std": _fmt(s.f1_std),
+                    "precision_mean": _fmt(s.precision_mean),
+                    "precision_std": _fmt(s.precision_std),
+                    "recall_mean": _fmt(s.recall_mean),
+                    "recall_std": _fmt(s.recall_std),
+                    "time_train_mean": _fmt(s.time_train_mean),
+                    "time_test_mean": _fmt(s.time_test_mean),
+                    "time_total_mean": _fmt(s.time_total_mean),
+                }
+            )
+        noise_csv_path = stat_dir / f"{stressor_name}_by_noise_level_summary.csv"
+        self._write_csv(noise_csv_path, noise_fields, noise_rows)
+        artifacts[f"{stressor_name}_noise_summary_csv"] = str(noise_csv_path)
+
+        # 3. statistic/{stressor}_relative_degradation.csv
+        degrad_fields = [
+            "model",
+            "stressor",
+            "noise_level",
+            "delta_aucroc",
+            "delta_aucpr",
+            "delta_f1",
+            "retention_rate_aucroc",
+            "retention_rate_aucpr",
+        ]
+        degrad_rows = []
+        for d in degradation_summaries:
+            degrad_rows.append(
+                {
+                    "model": d.model_name,
+                    "stressor": d.stressor,
+                    "noise_level": _fmt(d.noise_level),
+                    "delta_aucroc": _fmt(d.delta_aucroc),
+                    "delta_aucpr": _fmt(d.delta_aucpr),
+                    "delta_f1": _fmt(d.delta_f1),
+                    "retention_rate_aucroc": _fmt(d.retention_rate_aucroc),
+                    "retention_rate_aucpr": _fmt(d.retention_rate_aucpr),
+                }
+            )
+        degrad_csv_path = stat_dir / f"{stressor_name}_relative_degradation.csv"
+        self._write_csv(degrad_csv_path, degrad_fields, degrad_rows)
+        artifacts[f"{stressor_name}_degradation_csv"] = str(degrad_csv_path)
+
+        # 4. statistic/{stressor}_statistical_tests.csv & json
+        stat_fields = [
+            "metric",
+            "reference_model",
+            "baseline_name",
+            "n_datasets",
+            "n_models",
+            "friedman_stat",
+            "friedman_p",
+            "nemenyi_cd",
+            "ref_avg_rank",
+            "baseline_avg_rank",
+            "wilcoxon_stat",
+            "p_value_raw",
+            "p_value_holm",
+            "significant_holm",
+            "wins",
+            "ties",
+            "losses",
+            "mean_diff",
+        ]
+        stat_rows = []
+        for report in statistical_reports:
+            for pw in report.pairwise_wilcoxon:
+                stat_rows.append(
+                    {
+                        "metric": report.metric,
+                        "reference_model": pw.reference_model,
+                        "baseline_name": pw.baseline_name,
+                        "n_datasets": pw.n_datasets,
+                        "n_models": report.n_models,
+                        "friedman_stat": _fmt(report.friedman_stat),
+                        "friedman_p": _fmt(report.friedman_p),
+                        "nemenyi_cd": _fmt(report.nemenyi_cd),
+                        "ref_avg_rank": _fmt(report.avg_ranks.get(pw.reference_model), decimals=3),
+                        "baseline_avg_rank": _fmt(report.avg_ranks.get(pw.baseline_name), decimals=3),
+                        "wilcoxon_stat": _fmt(pw.statistic),
+                        "p_value_raw": _fmt(pw.p_value_raw),
+                        "p_value_holm": _fmt(pw.p_value_holm),
+                        "significant_holm": pw.significant_holm,
+                        "wins": pw.wins,
+                        "ties": pw.ties,
+                        "losses": pw.losses,
+                        "mean_diff": _fmt(pw.mean_diff),
+                    }
+                )
+        stat_csv_path = stat_dir / f"{stressor_name}_statistical_tests.csv"
+        self._write_csv(stat_csv_path, stat_fields, stat_rows)
+        artifacts[f"{stressor_name}_stat_tests_csv"] = str(stat_csv_path)
+
+        # 5. Metadata
+        meta_path = root / "setup_metadata.json"
+        meta_path.write_text(json.dumps(setup_metadata, indent=2), encoding="utf-8")
+        artifacts[f"{stressor_name}_metadata"] = str(meta_path)
         artifacts["figures_dir"] = str(figures_dir)
 
         return artifacts
