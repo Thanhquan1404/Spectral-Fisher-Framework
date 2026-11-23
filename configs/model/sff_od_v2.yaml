@@ -1,0 +1,17 @@
+# Evolution model configuration: Spectral Fisher Framework v2 (SFF_OD_v2).
+# Streamlined intrinsic Laplacian spectral projection with Local Tangent-Plane PCA scoring.
+group: "sff_od_v2"
+
+models:
+  SFF_OD_v2:
+    family: "spectral"
+    adapter: "sff_od_v2"
+    deterministic: true
+    device_policy: "cpu"
+    params:
+      k_neighbors: 10
+      gamma: 1.0e-3
+      variance_ratio: 0.90
+      metric: "binary"
+      min_eigenvalue: 1.0e-6
+      contamination: 0.01
