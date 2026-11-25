@@ -74,7 +74,7 @@ models:
     deterministic: false
     device_policy: "profile"
     params:
-      batch_size: 64
+      batch_size: 1024
       n_ensemble: 50
       n_estimators: 6
       contamination: 0.1

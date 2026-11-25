@@ -144,7 +144,7 @@ class RQ1EffectivenessUseCase:
             )
 
             if render_figures and self.reporting is not None:
-                figures_dir = str(Path(run_dir) / "statistic" / "figures")
+                figures_dir = Path(run_dir, "statistic", "figures").as_posix()
                 figure_paths = self.reporting.render_rq1_figures(
                     figures_dir=figures_dir,
                     total_summaries=total_summaries,

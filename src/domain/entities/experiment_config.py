@@ -25,6 +25,13 @@ class HardwareProfile:
     clear_cuda_cache_per_fold: bool = False
     mps_fallback_to_cpu: bool = False
     classical_models_force_cpu: bool = True
+    max_hardware_usage_pct: float = 90.0
+    max_batched_models: int = 25
+    use_cuda_graphs: bool = True
+    cpu_thread_cap_pct: float = 90.0
+    gpu_thermal_soft_limit_c: float = 83.0
+    gpu_thermal_hard_limit_c: float = 90.0
+    clear_cuda_cache_every_n_units: int = 25
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -35,6 +42,10 @@ class HardwareProfile:
             raise ValueError("HardwareProfile.max_deep_batch_size must be >= 1.")
         if self.vram_limit_gb is not None and self.vram_limit_gb <= 0:
             raise ValueError("HardwareProfile.vram_limit_gb must be positive when set.")
+        if not (10.0 <= self.max_hardware_usage_pct <= 95.0):
+            raise ValueError("HardwareProfile.max_hardware_usage_pct must be between 10.0 and 95.0.")
+        if self.max_batched_models < 1:
+            raise ValueError("HardwareProfile.max_batched_models must be >= 1.")
         if not (self.device in _VALID_HARDWARE_DEVICES or self.device.startswith("cuda:")):
             raise ValueError(f"Unsupported device string: {self.device!r}")
 

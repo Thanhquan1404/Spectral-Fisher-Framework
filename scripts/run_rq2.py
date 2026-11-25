@@ -31,10 +31,13 @@ from src.infrastructure.data.fold_preprocessor import SklearnFoldPreprocessor
 from src.infrastructure.data.noise_injector import AdbenchNoiseInjector
 from src.infrastructure.data.stratified_splitter import SklearnStratifiedSplitter
 from src.infrastructure.models.adapter_factory import ModelAdapterFactory
+from src.infrastructure.models.batched_gpu_deep_runner import BatchedGpuDeepRunner
 from src.infrastructure.models.storage_model_loader import StorageModelLoader
 from src.infrastructure.persistence.experiment_result_store import FileExperimentResultStore
 from src.infrastructure.persistence.progress_snapshot_store import JsonProgressSnapshotStore
+from src.infrastructure.persistence.rq2_checkpoint_store import RQ2CheckpointStore
 from src.infrastructure.reporting.rq2_figure_exporter import MatplotlibRQ2FigureExporter
+from src.infrastructure.tracking.hardware_governor import HardwareGovernor
 from src.infrastructure.tracking.hardware_telemetry_tracker import HardwareTelemetryTracker
 from src.infrastructure.tracking.metric_evaluator import SklearnMetricEvaluator
 from src.infrastructure.tracking.resource_tracker import PsutilResourceTracker
@@ -187,6 +190,33 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Abort immediately on first unit failure instead of logging FAIL and continuing.",
     )
+    parser.add_argument(
+        "--max-hw-pct",
+        type=float,
+        default=90.0,
+        help="Enforce hardware governor ceiling percentage across RAM, VRAM, and CPU (default: 90.0).",
+    )
+    parser.add_argument(
+        "--max-batched-models",
+        type=int,
+        default=25,
+        help="Maximum parallel models batched simultaneously along leading dimension on CUDA (default: 25).",
+    )
+    parser.add_argument(
+        "--no-cuda-graphs",
+        action="store_true",
+        help="Disable CUDAGraph capture and replay, running eager batched steps instead.",
+    )
+    parser.add_argument(
+        "--no-fit-reuse",
+        action="store_true",
+        help="Disable fit-once reuse for duplicate_features stressor.",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume execution from existing incremental JSONL checkpoint ledger if available.",
+    )
     return parser
 
 
@@ -265,6 +295,12 @@ def _apply_cli_overrides(bundle: ExperimentBundle, args: argparse.Namespace) -> 
     hardware = bundle.hardware
     if getattr(args, "processors", None) is not None:
         hardware = replace(hardware, num_workers=int(args.processors))
+    if getattr(args, "max_hw_pct", None) is not None:
+        hardware = replace(hardware, max_hardware_usage_pct=float(args.max_hw_pct))
+    if getattr(args, "max_batched_models", None) is not None:
+        hardware = replace(hardware, max_batched_models=int(args.max_batched_models))
+    if getattr(args, "no_cuda_graphs", False):
+        hardware = replace(hardware, use_cuda_graphs=False)
 
     # Stressor overrides
     scenario = bundle.scenario
@@ -350,6 +386,28 @@ def main(argv: list[str] | None = None) -> int:
         ranking_metric=dash_cfg.comparison_panel.ranking_metric,
     )
 
+    hw_tracker = HardwareTelemetryTracker(
+        ram_limit_pct=bundle.hardware.max_hardware_usage_pct,
+        thermal_limit_c=bundle.hardware.gpu_thermal_hard_limit_c,
+        gpu_thermal_limit_c=bundle.hardware.gpu_thermal_hard_limit_c,
+        vram_limit_pct=bundle.hardware.max_hardware_usage_pct,
+    )
+    governor = HardwareGovernor(profile=bundle.hardware, telemetry_tracker=hw_tracker)
+    governor.apply_process_caps()
+
+    batched_runner = (
+        BatchedGpuDeepRunner(
+            device=bundle.hardware.device,
+            use_cuda_graphs=bundle.hardware.use_cuda_graphs,
+            max_batched_models=bundle.hardware.max_batched_models,
+        )
+        if "cuda" in bundle.hardware.device
+        else None
+    )
+
+    checkpoints_dir = Path(rq_output_root) / "checkpoints"
+    checkpoint_store = RQ2CheckpointStore(checkpoints_dir=checkpoints_dir)
+
     use_case = RQ2RobustnessUseCase(
         data_repository=AdbenchDataRepository(data_root=bundle.paths.data_root),
         cv_splitter=SklearnStratifiedSplitter(),
@@ -363,7 +421,12 @@ def main(argv: list[str] | None = None) -> int:
         statistical_tester=ScipyStatisticalAnalyzer(),
         result_store=FileExperimentResultStore(),
         reporting=None if args.no_figures else MatplotlibRQ2FigureExporter(),
-        hardware_tracker=HardwareTelemetryTracker(ram_limit_pct=90.0, thermal_limit_c=90.0),
+        hardware_tracker=hw_tracker,
+        governor=governor,
+        batched_runner=batched_runner,
+        checkpoint_store=checkpoint_store,
+        use_fit_reuse=not args.no_fit_reuse,
+        resume=args.resume,
     )
 
     try:

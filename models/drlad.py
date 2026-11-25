@@ -136,7 +136,7 @@ class DRLAD_Adapter(StandaloneDetectorBase):
 
     def fit(self, X_train: np.ndarray) -> "DRLAD_Adapter":
         X_train = np.asarray(X_train, dtype=np.float32)
-        in_features = X_train.shape[1]
+        n_samples, in_features = X_train.shape
         self.resolved_device = self._get_device()
 
         torch.manual_seed(self.random_seed)
@@ -146,18 +146,24 @@ class DRLAD_Adapter(StandaloneDetectorBase):
             in_features=in_features,
             hidden_dim=self.hidden_dim,
             basis_vector_num=self.basis_vector_num,
-            device=self.resolved_device
+            device=self.resolved_device,
         )
 
-        dataset = _TorchDataset(X_train)
-        loader = DataLoader(dataset, batch_size=min(self.batch_size, len(dataset)), shuffle=True)
-        optimizer = optim.Adam(self.net.parameters(), lr=self.lr)
+        effective_bs = max(1, min(self.batch_size, n_samples))
+        use_fused = "cuda" in self.resolved_device and torch.cuda.is_available() and hasattr(optim.Adam, "fused")
+        opt_kwargs: dict[str, Any] = {"lr": self.lr}
+        if use_fused:
+            opt_kwargs["fused"] = True
+        optimizer = optim.Adam(self.net.parameters(), **opt_kwargs)
+
+        X_tensor = torch.from_numpy(X_train).to(self.resolved_device)
 
         self.net.train()
         for _ in range(self.epochs):
-            for batch in loader:
-                batch = batch.to(self.resolved_device)
-                optimizer.zero_grad()
+            perm = torch.randperm(n_samples, device=self.resolved_device)
+            for i in range(0, n_samples, effective_bs):
+                batch = X_tensor[perm[i : i + effective_bs]]
+                optimizer.zero_grad(set_to_none=True)
                 loss = self.net.score(batch).mean()
                 loss.backward()
                 optimizer.step()
@@ -170,18 +176,18 @@ class DRLAD_Adapter(StandaloneDetectorBase):
         if self.net is None:
             raise RuntimeError("Model is not fitted. Call fit() first.")
         self.net.eval()
-        X = np.asarray(X, dtype=np.float32)
-        dataset = _TorchDataset(X)
-        loader = DataLoader(dataset, batch_size=256, shuffle=False)
+        X_arr = np.asarray(X, dtype=np.float32)
+        n_samples = len(X_arr)
+        eval_bs = 2048
 
         scores_list = []
         with torch.no_grad():
-            for batch in loader:
-                batch = batch.to(self.resolved_device)
+            for i in range(0, n_samples, eval_bs):
+                batch = torch.from_numpy(X_arr[i : i + eval_bs]).to(self.resolved_device)
                 s = self.net.score(batch).cpu().numpy()
                 scores_list.append(s)
 
-        return np.concatenate(scores_list, axis=0).ravel()
+        return np.concatenate(scores_list, axis=0).ravel() if scores_list else np.empty(0, dtype=np.float32)
 
     def predict(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         scores = self.decision_function(X)

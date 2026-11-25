@@ -34,8 +34,7 @@ class FileExperimentResultStore:
     """Persists per-model fold CSVs and multi-level statistical CSV/JSON artifacts."""
 
     def resolve_run_dir(self, base_output_dir: str, rq_id: str, run_id: str) -> str:
-        base = Path(base_output_dir)
-        return str(base / rq_id / run_id)
+        return Path(base_output_dir, rq_id, run_id).as_posix()
 
     def _write_csv(self, path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)

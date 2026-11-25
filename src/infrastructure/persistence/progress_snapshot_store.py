@@ -196,6 +196,45 @@ def _dict_to_state(raw: Mapping[str, Any]) -> ProgressState:
             is_memory_critical=bool(hw_raw.get("is_memory_critical", False)),
             data_loading_rss_mb=float(hw_raw.get("data_loading_rss_mb", 0.0)),
             model_runtime_rss_mb=float(hw_raw.get("model_runtime_rss_mb", 0.0)),
+            gpu_temperature_c=(
+                float(hw_raw["gpu_temperature_c"])
+                if hw_raw.get("gpu_temperature_c") is not None
+                else None
+            ),
+            gpu_utilization_pct=(
+                float(hw_raw["gpu_utilization_pct"])
+                if hw_raw.get("gpu_utilization_pct") is not None
+                else None
+            ),
+            vram_total_mb=(
+                float(hw_raw["vram_total_mb"])
+                if hw_raw.get("vram_total_mb") is not None
+                else None
+            ),
+            vram_used_mb=(
+                float(hw_raw["vram_used_mb"])
+                if hw_raw.get("vram_used_mb") is not None
+                else None
+            ),
+            vram_system_pct=(
+                float(hw_raw["vram_system_pct"])
+                if hw_raw.get("vram_system_pct") is not None
+                else None
+            ),
+            vram_hard_cap_mb=(
+                float(hw_raw["vram_hard_cap_mb"])
+                if hw_raw.get("vram_hard_cap_mb") is not None
+                else None
+            ),
+            vram_headroom_mb=(
+                float(hw_raw["vram_headroom_mb"])
+                if hw_raw.get("vram_headroom_mb") is not None
+                else None
+            ),
+            gpu_thermal_status=str(hw_raw.get("gpu_thermal_status", "NORMAL")),
+            active_batched_models=int(hw_raw.get("active_batched_models", 1)),
+            cuda_graphs_active=bool(hw_raw.get("cuda_graphs_active", False)),
+            governor_action=str(hw_raw.get("governor_action", "STEADY")),
         )
         if isinstance(hw_raw, Mapping)
         else HardwareTelemetry()

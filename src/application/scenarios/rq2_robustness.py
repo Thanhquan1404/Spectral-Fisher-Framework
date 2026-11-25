@@ -38,6 +38,7 @@ from src.domain.ports.experiment_ports import (
     ResultPersistencePort,
     StatisticalTestPort,
 )
+from src.domain.entities.model_runtime import BatchedUnitResult, BatchedUnitSpec
 from src.domain.ports.hardware_telemetry_ports import HardwareTelemetryPort
 from src.domain.ports.model_ports import ModelAdapterFactoryPort
 from src.shared_helpers.hardware_resolver import collect_hardware_declaration
@@ -70,6 +71,11 @@ class RQ2RobustnessUseCase:
         result_store: ResultPersistencePort,
         reporting: ReportingPort | None = None,
         hardware_tracker: HardwareTelemetryPort | None = None,
+        governor: Any | None = None,
+        batched_runner: Any | None = None,
+        checkpoint_store: Any | None = None,
+        use_fit_reuse: bool = True,
+        resume: bool = False,
     ) -> None:
         self.data_repository = data_repository
         self.cv_splitter = cv_splitter
@@ -82,6 +88,13 @@ class RQ2RobustnessUseCase:
         self.result_store = result_store
         self.reporting = reporting
         self.hardware_tracker = hardware_tracker
+        self.governor = governor
+        self.batched_runner = batched_runner
+        self.checkpoint_store = checkpoint_store
+        self.use_fit_reuse = use_fit_reuse
+        self.resume = resume
+        self._fitted_model_cache: dict[tuple[str, str, int, int], tuple[Any, float, float, float, float]] = {}
+        self._units_since_cache_clear: int = 0
 
     def execute(
         self,
@@ -128,12 +141,12 @@ class RQ2RobustnessUseCase:
                     for lvl in (stressor_cfg.get("ratios") or stressor_cfg.get("factors") or [0.0])
                 ]
 
-                stressor_run_dir = str(
-                    Path(bundle.paths.outputs_experiments_dir)
-                    / bundle.scenario.rq_id
-                    / run_id
-                    / stressor_name
-                )
+                stressor_run_dir = Path(
+                    bundle.paths.outputs_experiments_dir,
+                    bundle.scenario.rq_id,
+                    run_id,
+                    stressor_name,
+                ).as_posix()
 
                 stressor_units: list[RQ2UnitResult] = []
                 for noise_level in noise_levels:
@@ -228,7 +241,7 @@ class RQ2RobustnessUseCase:
 
                 # Render figures
                 if render_figures and self.reporting is not None:
-                    figs_dir = str(Path(stressor_run_dir) / "statistic" / "figures")
+                    figs_dir = Path(stressor_run_dir, "statistic", "figures").as_posix()
                     rendered_figs = self.reporting.render_rq2_figures(
                         figures_dir=figs_dir,
                         stressor_name=stressor_name,
@@ -252,7 +265,7 @@ class RQ2RobustnessUseCase:
             run_id=run_id,
             rq_id=bundle.scenario.rq_id,
             preset_name=bundle.preset_name,
-            output_dir=str(Path(bundle.paths.outputs_experiments_dir) / bundle.scenario.rq_id / run_id),
+            output_dir=Path(bundle.paths.outputs_experiments_dir, bundle.scenario.rq_id, run_id).as_posix(),
             stressors=tuple(stressor_names),
             total_units=len(all_unit_results),
             succeeded_units=succeeded,
@@ -275,6 +288,10 @@ class RQ2RobustnessUseCase:
     ) -> list[RQ2UnitResult]:
         active_datasets = bundle.data_pool.active_datasets()
         units: list[RQ2UnitResult] = []
+
+        completed_map: dict[tuple[str, str, float, int, int], RQ2UnitResult] = {}
+        if self.checkpoint_store and self.resume:
+            completed_map = self.checkpoint_store.load_completed_units(stressor_name)
 
         for ds_idx, ds_name in enumerate(active_datasets, start=1):
             if self.hardware_tracker is not None:
@@ -359,6 +376,7 @@ class RQ2RobustnessUseCase:
                 prepared_folds=prepared_folds,
                 tracker=tracker,
                 fail_fast=fail_fast,
+                completed_map=completed_map,
             )
             units.extend(ds_units)
 
@@ -466,9 +484,11 @@ class RQ2RobustnessUseCase:
         prepared_folds: list[_StressedFold],
         tracker: ProgressTracker | None,
         fail_fast: bool,
+        completed_map: dict[tuple[str, str, float, int, int], RQ2UnitResult] | None = None,
     ) -> list[RQ2UnitResult]:
         protocol = bundle.protocol
         units: list[RQ2UnitResult] = []
+        comp_map = completed_map or {}
 
         for model_idx, (model_name, model_spec) in enumerate(bundle.models.items(), start=1):
             seeds = resolve_seeds_for_model(model_spec, protocol)
@@ -479,7 +499,231 @@ class RQ2RobustnessUseCase:
                 X_te = fold_struct.X_test
                 y_te = fold_struct.y_test
 
+                # 1. Filter out seeds already recorded in checkpoint ledger
+                uncompleted_seeds: list[int] = []
                 for seed_idx, seed in enumerate(seeds, start=1):
+                    ckey = (dataset_name, model_name, noise_level, fold_idx, seed)
+                    if ckey in comp_map:
+                        unit = comp_map[ckey]
+                        units.append(unit)
+                        if tracker is not None:
+                            tracker.begin_step(
+                                model_name=model_name,
+                                model_index=model_idx,
+                                model_family=model_spec.family,
+                                fold_index=fold_idx,
+                                fold_total=len(prepared_folds),
+                                seed=seed,
+                                seed_index=seed_idx,
+                                seed_total=len(seeds),
+                                phase="RESUMED",
+                            )
+                            if unit.status == "OK" and unit.metrics and unit.resources:
+                                tracker.record_unit_success(
+                                    aucpr=unit.metrics.aucpr,
+                                    aucroc=unit.metrics.aucroc,
+                                    accuracy=unit.metrics.accuracy,
+                                    mcc=unit.metrics.mcc,
+                                    f1=unit.metrics.f1,
+                                    precision=unit.metrics.precision,
+                                    recall=unit.metrics.recall,
+                                    time_train=unit.resources.time_train,
+                                    time_test=unit.resources.time_test,
+                                    peak_memory_mb=unit.resources.peak_memory_mb,
+                                    memory_delta_mb=unit.resources.memory_delta_mb,
+                                )
+                            else:
+                                tracker.record_unit_failure(error_message=unit.error_message or "Resumed failure")
+                    else:
+                        uncompleted_seeds.append(seed)
+
+                if not uncompleted_seeds:
+                    continue
+
+                # 2. Check for fit-reuse on duplicate_features (normal train fold is identical across factors)
+                if self.use_fit_reuse and stressor_name == "duplicate_features":
+                    remaining_after_reuse: list[int] = []
+                    for seed in uncompleted_seeds:
+                        cache_key = (dataset_name, model_name, fold_idx, seed)
+                        if cache_key in self._fitted_model_cache:
+                            det, thresh, t_train, p_fit, d_fit = self._fitted_model_cache[cache_key]
+                            if tracker is not None:
+                                tracker.begin_step(
+                                    model_name=model_name,
+                                    model_index=model_idx,
+                                    model_family=model_spec.family,
+                                    fold_index=fold_idx,
+                                    fold_total=len(prepared_folds),
+                                    seed=seed,
+                                    seed_index=seeds.index(seed) + 1,
+                                    seed_total=len(seeds),
+                                    phase="INFER_REUSE",
+                                )
+                            te_scores, t_test, p_test, d_test = self.resource_tracker.measure_call(
+                                lambda: det.decision_function(X_te)
+                            )
+                            m = self.metric_evaluator.evaluate(y_te, te_scores, threshold=thresh)
+                            res_metrics = UnitResourceMetrics(
+                                time_train=0.0,
+                                time_test=t_test,
+                                time_total=t_test,
+                                peak_memory_mb=max(p_fit, p_test),
+                                memory_delta_mb=max(d_fit, d_test, 0.0),
+                            )
+                            unit = RQ2UnitResult(
+                                run_id=run_id,
+                                dataset_name=dataset_name,
+                                model_name=model_name,
+                                model_family=model_spec.family,
+                                deterministic=model_spec.deterministic,
+                                stressor=stressor_name,
+                                noise_level=noise_level,
+                                fold_index=fold_idx,
+                                seed=seed,
+                                threshold=thresh,
+                                metrics=m,
+                                resources=res_metrics,
+                                status="OK",
+                            )
+                            units.append(unit)
+                            if self.checkpoint_store:
+                                self.checkpoint_store.record_unit(unit)
+                            if tracker is not None:
+                                tracker.record_unit_success(
+                                    aucpr=m.aucpr,
+                                    aucroc=m.aucroc,
+                                    accuracy=m.accuracy,
+                                    mcc=m.mcc,
+                                    f1=m.f1,
+                                    precision=m.precision,
+                                    recall=m.recall,
+                                    time_train=0.0,
+                                    time_test=t_test,
+                                    peak_memory_mb=res_metrics.peak_memory_mb,
+                                    memory_delta_mb=res_metrics.memory_delta_mb,
+                                )
+                        else:
+                            remaining_after_reuse.append(seed)
+                    uncompleted_seeds = remaining_after_reuse
+
+                if not uncompleted_seeds:
+                    continue
+
+                # 3. Batched GPU execution for homogenous deep models on CUDA
+                can_batch = (
+                    self.batched_runner is not None
+                    and "cuda" in bundle.hardware.device
+                    and model_name in ("DRLAD", "DeepSVDD", "AutoEncoder", "NeuTraL_AD")
+                    and len(uncompleted_seeds) > 1
+                )
+
+                if can_batch:
+                    if self.governor is not None:
+                        self.governor.gate_before_step(f"{dataset_name}:{model_name}")
+
+                    m_cap = (
+                        self.governor.compute_dynamic_m(
+                            len(X_tr_norm), X_tr_norm.shape[1], base_m=len(uncompleted_seeds)
+                        )
+                        if self.governor
+                        else len(uncompleted_seeds)
+                    )
+                    batch_seeds = uncompleted_seeds[:m_cap]
+                    specs = [
+                        BatchedUnitSpec(
+                            unit_id=f"{dataset_name}_{model_name}_{fold_idx}_{s}",
+                            model_name=model_name,
+                            seed=s,
+                            X_train=X_tr_norm,
+                            X_test=X_te,
+                            params=dict(model_spec.params),
+                        )
+                        for s in batch_seeds
+                    ]
+
+                    if tracker is not None:
+                        tracker.begin_step(
+                            model_name=model_name,
+                            model_index=model_idx,
+                            model_family=model_spec.family,
+                            fold_index=fold_idx,
+                            fold_total=len(prepared_folds),
+                            seed=batch_seeds[0],
+                            seed_index=1,
+                            seed_total=len(seeds),
+                            phase=f"BATCH_M={len(specs)}",
+                        )
+
+                    try:
+                        batch_res, el_sec, p_mb, d_mb = self.resource_tracker.measure_call(
+                            lambda: self.batched_runner.run_slice(specs)
+                        )
+                        unit_t = el_sec / len(specs)
+
+                        for b_item in batch_res:
+                            m = self.metric_evaluator.evaluate(
+                                y_te, b_item.test_scores, threshold=b_item.threshold
+                            )
+                            res_metrics = UnitResourceMetrics(
+                                time_train=unit_t,
+                                time_test=0.0,
+                                time_total=unit_t,
+                                peak_memory_mb=p_mb,
+                                memory_delta_mb=d_mb,
+                            )
+                            unit = RQ2UnitResult(
+                                run_id=run_id,
+                                dataset_name=dataset_name,
+                                model_name=model_name,
+                                model_family=model_spec.family,
+                                deterministic=model_spec.deterministic,
+                                stressor=stressor_name,
+                                noise_level=noise_level,
+                                fold_index=fold_idx,
+                                seed=b_item.seed,
+                                threshold=b_item.threshold,
+                                metrics=m,
+                                resources=res_metrics,
+                                status="OK",
+                            )
+                            units.append(unit)
+                            if self.checkpoint_store:
+                                self.checkpoint_store.record_unit(unit)
+                            if tracker is not None:
+                                tracker.record_unit_success(
+                                    aucpr=m.aucpr,
+                                    aucroc=m.aucroc,
+                                    accuracy=m.accuracy,
+                                    mcc=m.mcc,
+                                    f1=m.f1,
+                                    precision=m.precision,
+                                    recall=m.recall,
+                                    time_train=unit_t,
+                                    time_test=0.0,
+                                    peak_memory_mb=p_mb,
+                                    memory_delta_mb=d_mb,
+                                )
+
+                        uncompleted_seeds = uncompleted_seeds[len(batch_seeds) :]
+                        self._units_since_cache_clear += len(batch_seeds)
+
+                        if self.hardware_tracker is not None and tracker is not None:
+                            live_hw = self.hardware_tracker.capture_telemetry(
+                                allocated_processors=bundle.hardware.num_workers,
+                                policy_label="GPU_GOVERNED_90",
+                                active_batched_models=len(specs),
+                                cuda_graphs_active=self.batched_runner.use_cuda_graphs,
+                                governor_action=self.governor.last_action if self.governor else "STEADY",
+                            )
+                            tracker.update_hardware_telemetry(live_hw)
+
+                    except Exception:
+                        # Fall back cleanly to single units
+                        pass
+
+                # 4. Standard single unit execution for remaining seeds
+                for seed in uncompleted_seeds:
+                    seed_idx = seeds.index(seed) + 1
                     if tracker is not None:
                         tracker.begin_step(
                             model_name=model_name,
@@ -493,7 +737,10 @@ class RQ2RobustnessUseCase:
                             phase="FITTING",
                         )
 
-                    unit = self._run_single_unit(
+                    if self.governor is not None:
+                        self.governor.gate_before_step(f"{dataset_name}:{model_name}")
+
+                    unit, detector = self._run_single_unit_with_detector(
                         bundle=bundle,
                         run_id=run_id,
                         dataset_name=dataset_name,
@@ -509,9 +756,25 @@ class RQ2RobustnessUseCase:
                         calibration_nu=protocol.calibration_nu,
                     )
                     units.append(unit)
+                    if self.checkpoint_store:
+                        self.checkpoint_store.record_unit(unit)
+
+                    if (
+                        self.use_fit_reuse
+                        and stressor_name == "duplicate_features"
+                        and detector is not None
+                        and unit.status == "OK"
+                    ):
+                        self._fitted_model_cache[(dataset_name, model_name, fold_idx, seed)] = (
+                            detector,
+                            unit.threshold or 0.0,
+                            unit.resources.time_train if unit.resources else 0.0,
+                            unit.resources.peak_memory_mb if unit.resources else 0.0,
+                            unit.resources.memory_delta_mb if unit.resources else 0.0,
+                        )
 
                     if tracker is not None:
-                        if unit.status == "OK" and unit.metrics is not None and unit.resources is not None:
+                        if unit.status == "OK" and unit.metrics and unit.resources:
                             tracker.record_unit_success(
                                 aucpr=unit.metrics.aucpr,
                                 aucroc=unit.metrics.aucroc,
@@ -534,16 +797,106 @@ class RQ2RobustnessUseCase:
                             f"fold {fold_idx} seed {seed} stressor {stressor_name} "
                             f"level {noise_level}: {unit.error_message}"
                         )
-                    gc.collect()
-                    if bundle.hardware.clear_cuda_cache_per_fold and "cuda" in bundle.hardware.device:
-                        try:
-                            import torch
-                            if torch.cuda.is_available():
-                                torch.cuda.empty_cache()
-                        except Exception:
-                            pass
+
+                    self._units_since_cache_clear += 1
+
+                # Periodic CUDA cache clear
+                clear_thresh = bundle.hardware.clear_cuda_cache_every_n_units
+                if self._units_since_cache_clear >= clear_thresh and "cuda" in bundle.hardware.device:
+                    try:
+                        import torch
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                        self._units_since_cache_clear = 0
+                    except Exception:
+                        pass
+                gc.collect()
 
         return units
+
+    def _run_single_unit_with_detector(
+        self,
+        *,
+        bundle: ExperimentBundle,
+        run_id: str,
+        dataset_name: str,
+        model_name: str,
+        model_spec: ModelSpec,
+        stressor_name: str,
+        noise_level: float,
+        fold_index: int,
+        seed: int,
+        X_train: Any,
+        X_test: Any,
+        y_test: Any,
+        calibration_nu: float,
+    ) -> tuple[RQ2UnitResult, Any | None]:
+        detector = None
+        try:
+            n_features = int(X_train.shape[1] if hasattr(X_train, "shape") else len(X_train[0]))
+            detector = self.model_factory.create_detector(
+                model_spec,
+                hardware=bundle.hardware,
+                seed=seed,
+                params_override={
+                    "in_features": n_features,
+                    "n_features": n_features,
+                },
+            )
+
+            _, time_train, peak_fit, delta_fit = self.resource_tracker.measure_call(
+                lambda: detector.fit(X_train)
+            )
+
+            train_score_fn = getattr(detector, "training_scores", detector.decision_function)
+            train_scores = train_score_fn(X_train)
+            threshold = compute_quantile_threshold(train_scores, calibration_nu=calibration_nu)
+
+            test_scores, time_test, peak_test, delta_test = self.resource_tracker.measure_call(
+                lambda: detector.decision_function(X_test)
+            )
+
+            metrics = self.metric_evaluator.evaluate(y_test, test_scores, threshold=threshold)
+            resources = UnitResourceMetrics(
+                time_train=time_train,
+                time_test=time_test,
+                time_total=time_train + time_test,
+                peak_memory_mb=max(peak_fit, peak_test),
+                memory_delta_mb=max(delta_fit, delta_test, 0.0),
+            )
+
+            unit = RQ2UnitResult(
+                run_id=run_id,
+                dataset_name=dataset_name,
+                model_name=model_name,
+                model_family=model_spec.family,
+                deterministic=model_spec.deterministic,
+                stressor=stressor_name,
+                noise_level=noise_level,
+                fold_index=fold_index,
+                seed=seed,
+                threshold=threshold,
+                metrics=metrics,
+                resources=resources,
+                status="OK",
+            )
+            return unit, detector
+
+        except Exception as exc:
+            unit = RQ2UnitResult(
+                run_id=run_id,
+                dataset_name=dataset_name,
+                model_name=model_name,
+                model_family=model_spec.family,
+                deterministic=model_spec.deterministic,
+                stressor=stressor_name,
+                noise_level=noise_level,
+                fold_index=fold_index,
+                seed=seed,
+                status="FAILED",
+                error_message=str(exc),
+            )
+            return unit, None
 
     def _run_single_unit(
         self,
@@ -562,69 +915,19 @@ class RQ2RobustnessUseCase:
         y_test: Any,
         calibration_nu: float,
     ) -> RQ2UnitResult:
-        try:
-            n_features = int(X_train.shape[1] if hasattr(X_train, "shape") else len(X_train[0]))
-            detector = self.model_factory.create_detector(
-                model_spec,
-                hardware=bundle.hardware,
-                seed=seed,
-                params_override={
-                    "in_features": n_features,
-                    "n_features": n_features,
-                },
-            )
-
-            # Measure fit
-            _, time_train, peak_fit, delta_fit = self.resource_tracker.measure_call(
-                lambda: detector.fit(X_train)
-            )
-
-            # Predict on nominal training data for quantile calibration
-            train_score_fn = getattr(detector, "training_scores", detector.decision_function)
-            train_scores = train_score_fn(X_train)
-            threshold = compute_quantile_threshold(train_scores, calibration_nu=calibration_nu)
-
-            # Measure inference
-            test_scores, time_test, peak_test, delta_test = self.resource_tracker.measure_call(
-                lambda: detector.decision_function(X_test)
-            )
-
-            metrics = self.metric_evaluator.evaluate(y_test, test_scores, threshold=threshold)
-            resources = UnitResourceMetrics(
-                time_train=time_train,
-                time_test=time_test,
-                time_total=time_train + time_test,
-                peak_memory_mb=max(peak_fit, peak_test),
-                memory_delta_mb=max(delta_fit, delta_test, 0.0),
-            )
-
-            return RQ2UnitResult(
-                run_id=run_id,
-                dataset_name=dataset_name,
-                model_name=model_name,
-                model_family=model_spec.family,
-                deterministic=model_spec.deterministic,
-                stressor=stressor_name,
-                noise_level=noise_level,
-                fold_index=fold_index,
-                seed=seed,
-                threshold=threshold,
-                metrics=metrics,
-                resources=resources,
-                status="OK",
-            )
-
-        except Exception as exc:
-            return RQ2UnitResult(
-                run_id=run_id,
-                dataset_name=dataset_name,
-                model_name=model_name,
-                model_family=model_spec.family,
-                deterministic=model_spec.deterministic,
-                stressor=stressor_name,
-                noise_level=noise_level,
-                fold_index=fold_index,
-                seed=seed,
-                status="FAILED",
-                error_message=str(exc),
-            )
+        unit, _ = self._run_single_unit_with_detector(
+            bundle=bundle,
+            run_id=run_id,
+            dataset_name=dataset_name,
+            model_name=model_name,
+            model_spec=model_spec,
+            stressor_name=stressor_name,
+            noise_level=noise_level,
+            fold_index=fold_index,
+            seed=seed,
+            X_train=X_train,
+            X_test=X_test,
+            y_test=y_test,
+            calibration_nu=calibration_nu,
+        )
+        return unit

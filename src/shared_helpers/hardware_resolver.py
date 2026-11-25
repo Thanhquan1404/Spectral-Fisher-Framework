@@ -142,6 +142,13 @@ def resolve_hardware_profile(
         clear_cuda_cache_per_fold=bool(raw.get("clear_cuda_cache_per_fold", False)),
         mps_fallback_to_cpu=bool(raw.get("mps_fallback_to_cpu", False)),
         classical_models_force_cpu=bool(hardware_cfg.get("classical_models_force_cpu", True)),
+        max_hardware_usage_pct=float(raw.get("max_hardware_usage_pct", 90.0)),
+        max_batched_models=int(raw.get("max_batched_models", 25)),
+        use_cuda_graphs=bool(raw.get("use_cuda_graphs", True)),
+        cpu_thread_cap_pct=float(raw.get("cpu_thread_cap_pct", 90.0)),
+        gpu_thermal_soft_limit_c=float(raw.get("gpu_thermal_soft_limit_c", 83.0)),
+        gpu_thermal_hard_limit_c=float(raw.get("gpu_thermal_hard_limit_c", 90.0)),
+        clear_cuda_cache_every_n_units=int(raw.get("clear_cuda_cache_every_n_units", 25)),
     )
 
 
@@ -172,6 +179,9 @@ def collect_hardware_declaration(
         "pin_memory": profile.pin_memory,
         "clear_cuda_cache_per_fold": profile.clear_cuda_cache_per_fold,
         "classical_models_force_cpu": profile.classical_models_force_cpu,
+        "max_hardware_usage_pct": profile.max_hardware_usage_pct,
+        "max_batched_models": profile.max_batched_models,
+        "use_cuda_graphs": profile.use_cuda_graphs,
         "os_name": os_name,
         "os_release": os_release,
         "python_version": py_ver,

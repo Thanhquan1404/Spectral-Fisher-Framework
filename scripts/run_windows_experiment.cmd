@@ -28,7 +28,7 @@ if not errorlevel 1 (
     echo =======================================================================
     echo  Detected GPU Hardware:
     nvidia-smi --query-gpu=name,driver_version,memory.total,memory.free --format=csv,noheader
-    echo  Hardware Profile: %SFF_HARDWARE_PROFILE% (VRAM limit: 5.2 GB, AMP: FP16)
+    echo  Hardware Profile: %SFF_HARDWARE_PROFILE% ^(VRAM limit: 5.2 GB, AMP: FP16^)
     echo =======================================================================
 ) else (
     echo [WARN] nvidia-smi not detected on PATH. Ensure NVIDIA drivers are installed.
@@ -38,45 +38,53 @@ set "MODE=%~1"
 if "%MODE%"=="" set "MODE=rq1"
 shift
 
+set "EXTRA_ARGS="
+:collect_args
+if "%~1"=="" goto args_done
+set "EXTRA_ARGS=!EXTRA_ARGS! %1"
+shift
+goto collect_args
+:args_done
+
 if /i "%MODE%"=="rq1" (
-    echo [RUN] Launching RQ1 Effectiveness Benchmark (19 Selected Datasets)...
-    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq1.py" --preset experiment/paper_rq1_to_rq6.yaml --run-name rq1_selected_19 %*
+    echo [RUN] Launching RQ1 Effectiveness Benchmark ^(19 Selected Datasets^)...
+    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq1.py" --preset experiment/paper_rq1_to_rq6.yaml --run-name rq1_selected_19 !EXTRA_ARGS!
     exit /b !ERRORLEVEL!
 )
 
 if /i "%MODE%"=="rq1_47" (
-    echo [RUN] Launching RQ1 Complete Benchmark (47 Datasets)...
-    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq1.py" --preset experiment/paper_rq1_to_rq6.yaml --run-name rq1_all_47 %*
+    echo [RUN] Launching RQ1 Complete Benchmark ^(47 Datasets^)...
+    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq1.py" --preset experiment/paper_rq1_to_rq6.yaml --run-name rq1_all_47 !EXTRA_ARGS!
     exit /b !ERRORLEVEL!
 )
 
 if /i "%MODE%"=="rq2" (
-    echo [RUN] Launching RQ2 Robustness Benchmark (19 Datasets, Noise Stress)...
-    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq2.py" --preset experiment/paper_rq1_to_rq6.yaml --run-name rq2_selected_19 %*
+    echo [RUN] Launching RQ2 Robustness Benchmark ^(19 Datasets, Noise Stress^)...
+    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq2.py" --preset experiment/paper_rq1_to_rq6.yaml --run-name rq2_selected_19 !EXTRA_ARGS!
     exit /b !ERRORLEVEL!
 )
 
 if /i "%MODE%"=="rq2_47" (
-    echo [RUN] Launching RQ2 Complete Benchmark (47 Datasets, Noise Stress)...
-    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq2.py" --preset experiment/paper_rq1_to_rq6.yaml --run-name rq2_all_47 %*
+    echo [RUN] Launching RQ2 Complete Benchmark ^(47 Datasets, Noise Stress^)...
+    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq2.py" --preset experiment/paper_rq1_to_rq6.yaml --run-name rq2_all_47 !EXTRA_ARGS!
     exit /b !ERRORLEVEL!
 )
 
 if /i "%MODE%"=="deep_gpu" (
-    echo [RUN] Launching Deep Baselines GPU Benchmark (CUDA FP16 AMP)...
-    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq1.py" --preset experiment/deep_baselines_gpu.yaml %*
+    echo [RUN] Launching Deep Baselines GPU Benchmark ^(CUDA FP16 AMP^)...
+    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq1.py" --preset experiment/deep_baselines_gpu.yaml !EXTRA_ARGS!
     exit /b !ERRORLEVEL!
 )
 
 if /i "%MODE%"=="dashboard" (
     echo [RUN] Launching Terminal 2 Live Rich Dashboard...
-    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_dashboard.py" %*
+    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_dashboard.py" !EXTRA_ARGS!
     exit /b !ERRORLEVEL!
 )
 
 if /i "%MODE%"=="smoke" (
     echo [RUN] Launching Quick Smoke Verification...
-    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq1.py" --preset experiment/quick_smoke.yaml --models SFF_OD DRLAD --datasets 14_glass --n-splits 2 %*
+    "%PYTHON_EXE%" "%REPO_ROOT%\scripts\run_rq1.py" --preset experiment/quick_smoke.yaml --models SFF_OD DRLAD --datasets 14_glass --n-splits 2 !EXTRA_ARGS!
     exit /b !ERRORLEVEL!
 )
 
