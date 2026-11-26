@@ -217,6 +217,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Resume execution from existing incremental JSONL checkpoint ledger if available.",
     )
+    parser.add_argument(
+        "--order",
+        default="default",
+        choices=["default", "sjf"],
+        help="Dataset execution order: 'sjf' (Shortest-Job-First by sample count N) or 'default' (pool manifest order).",
+    )
     return parser
 
 
@@ -268,6 +274,22 @@ def _apply_cli_overrides(bundle: ExperimentBundle, args: argparse.Namespace) -> 
     if args.max_samples is not None:
         resolved_cap = None if args.max_samples <= 0 else args.max_samples
         data_pool = replace(data_pool, max_samples=resolved_cap)
+
+    if getattr(args, "order", "default") == "sjf":
+        def _get_dataset_size(name: str) -> int:
+            p = Path(bundle.paths.data_root) / data_pool.subdir / f"{name}.npz"
+            if p.exists():
+                try:
+                    import numpy as np
+                    with np.load(p, mmap_mode="r") as arr:
+                        return int(arr["X"].shape[0])
+                except Exception:
+                    pass
+            return 9999999
+
+        sorted_datasets = tuple(sorted(data_pool.datasets, key=_get_dataset_size))
+        sorted_selected = tuple(sorted(data_pool.selected_datasets, key=_get_dataset_size)) if data_pool.selected_datasets else ()
+        data_pool = replace(data_pool, datasets=sorted_datasets, selected_datasets=sorted_selected)
 
     preprocessing = bundle.protocol.preprocessing
     if args.scaler is not None:

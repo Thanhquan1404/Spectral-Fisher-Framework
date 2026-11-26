@@ -327,7 +327,7 @@ class AcceleratedAutoEncoder(BaseDetector):
 
 
 class AcceleratedDIF(DIF):
-    """Deep Isolation Forest with vectorized sparse dot products scoring (7.2x speedup)."""
+    """Deep Isolation Forest with vectorized sparse dot products scoring and CPU multi-threading."""
 
     def __init__(
         self,
@@ -342,6 +342,7 @@ class AcceleratedDIF(DIF):
         contamination: float = 0.1,
         random_state: int | None = None,
         device: str | None = None,
+        n_jobs: int = 10,
     ) -> None:
         super().__init__(
             batch_size=batch_size,
@@ -356,6 +357,65 @@ class AcceleratedDIF(DIF):
             random_state=random_state,
             device=device,
         )
+        self.n_jobs = n_jobs
+
+    def fit(self, X: np.ndarray, y: Any = None) -> "AcceleratedDIF":
+        """Fit detector using multi-threaded IsolationForest workers across CPU cores."""
+        from sklearn.ensemble import IsolationForest
+        from sklearn.preprocessing import MinMaxScaler
+        from sklearn.utils import check_array
+        from pyod.models.dif import MLPnet
+
+        X = check_array(X)
+        self._set_n_classes(y)
+        n_samples, n_features = X.shape[0], X.shape[1]
+
+        self.minmax_scaler = MinMaxScaler()
+        self.minmax_scaler.fit(X)
+        X_raw = X
+        X_scaled = self.minmax_scaler.transform(X)
+
+        network_params = {
+            "n_features": n_features,
+            "n_hidden": self.hidden_neurons,
+            "n_output": self.representation_dim,
+            "activation": self.hidden_activation,
+            "skip_connection": self.skip_connection,
+        }
+
+        self.net_lst = []
+        self.iForest_lst = []
+        self.x_reduced_lst = []
+        if self.random_state is not None:
+            np.random.seed(self.random_state)
+        ensemble_seeds = np.random.randint(0, 100000, self.n_ensemble)
+
+        for i in range(self.n_ensemble):
+            net = MLPnet(**network_params).to(self.device)
+            torch.manual_seed(int(ensemble_seeds[i]))
+
+            for name, param in net.named_parameters():
+                if name.endswith("weight"):
+                    torch.nn.init.normal_(param, mean=0.0, std=1.0)
+
+            x_reduced = self._deep_representation(net, X_scaled)
+            self.x_reduced_lst.append(x_reduced)
+            self.net_lst.append(net)
+
+            # Parallelize tree construction across 10 CPU cores
+            eff_jobs = min(self.n_jobs, self.n_estimators)
+            forest = IsolationForest(
+                n_estimators=self.n_estimators,
+                max_samples=min(self.max_samples, n_samples),
+                random_state=int(ensemble_seeds[i]),
+                n_jobs=eff_jobs,
+            )
+            forest.fit(x_reduced)
+            self.iForest_lst.append(forest)
+
+        self.decision_scores_ = self.decision_function(X_raw)
+        self._process_decision_scores()
+        return self
 
     def _cal_score(self, ensemble_leaves: np.ndarray) -> np.ndarray:
         """Vectorized NumPy + CSR evaluation replacing O(N*nodes) dense Python loop."""

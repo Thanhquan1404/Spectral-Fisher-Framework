@@ -23,16 +23,16 @@ from src.domain.entities.observability import (
 
 import time
 
-def safe_replace(src_path: Path, dst_path: Path):
-    max_retries = 10
+def safe_replace(src_path: Path, dst_path: Path) -> None:
+    max_retries = 20
     for attempt in range(max_retries):
         try:
             os.replace(src_path, dst_path)
             return
         except PermissionError:
             if attempt == max_retries - 1:
-                raise  # Re-raise the last error if all retries fail
-            time.sleep(0.1)  # Wait 100ms before retrying
+                return  # Gracefully drop this frame on Windows file lock contention
+            time.sleep(0.05 * (attempt + 1))
 
 
 def _atomic_write_json(target_path: Path, payload: Mapping[str, Any]) -> None:
@@ -50,10 +50,15 @@ def _atomic_write_json(target_path: Path, payload: Mapping[str, Any]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         safe_replace(tmp_path, target_path)
+    except PermissionError:
+        pass  # On Windows, never abort experiment due to dashboard lock contention
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
         raise
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 def _state_to_dict(state: ProgressState) -> dict[str, Any]:

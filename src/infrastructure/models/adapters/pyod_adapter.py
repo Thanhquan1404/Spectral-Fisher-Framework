@@ -61,9 +61,12 @@ class PyOdModelAdapter:
                 contamination=float(params.get("contamination", 0.1)),
                 device=loaded.resolved_device if loaded.resolved_device != "cpu" else None,
                 random_state=seed,
+                n_jobs=int(params.get("n_jobs", 10)),
             )
         else:
             self._raw = loaded.raw_instance
+            if model_name == "LUNAR" and hasattr(self._raw, "n_jobs"):
+                setattr(self._raw, "n_jobs", int(params.get("n_jobs", 10)))
 
     @property
     def model_name(self) -> str:
