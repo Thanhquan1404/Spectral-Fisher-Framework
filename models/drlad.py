@@ -156,13 +156,14 @@ class DRLAD_Adapter(StandaloneDetectorBase):
             opt_kwargs["fused"] = True
         optimizer = optim.Adam(self.net.parameters(), **opt_kwargs)
 
-        X_tensor = torch.from_numpy(X_train).to(self.resolved_device)
+        # Keep training dataset strictly in Host RAM and stream mini-batches to GPU.
+        X_cpu = torch.from_numpy(np.ascontiguousarray(X_train, dtype=np.float32))
 
         self.net.train()
         for _ in range(self.epochs):
-            perm = torch.randperm(n_samples, device=self.resolved_device)
+            perm_cpu = torch.randperm(n_samples)
             for i in range(0, n_samples, effective_bs):
-                batch = X_tensor[perm[i : i + effective_bs]]
+                batch = X_cpu[perm_cpu[i : i + effective_bs]].to(self.resolved_device, non_blocking=True)
                 optimizer.zero_grad(set_to_none=True)
                 loss = self.net.score(batch).mean()
                 loss.backward()
@@ -171,6 +172,17 @@ class DRLAD_Adapter(StandaloneDetectorBase):
         train_scores = self.decision_function(X_train)
         self.threshold = float(np.quantile(train_scores, 1.0 - self.contamination))
         return self
+
+    def offload_to_cpu(self) -> None:
+        """Move PyTorch weights to Host RAM so cached models occupy 0 VRAM."""
+        if self.net is not None:
+            self.net.to("cpu")
+            self.net.device = "cpu"
+        self.resolved_device = "cpu"
+
+    def release_resources(self) -> None:
+        """Release PyTorch module references from GPU/RAM."""
+        self.net = None
 
     def decision_function(self, X: np.ndarray) -> np.ndarray:
         if self.net is None:

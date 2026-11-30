@@ -50,12 +50,12 @@ hardware:
       clear_cuda_cache_per_fold: true
       mps_fallback_to_cpu: false
       max_hardware_usage_pct: 90.0
-      max_batched_models: 25
-      use_cuda_graphs: true
+      max_batched_models: 5
+      use_cuda_graphs: false
       cpu_thread_cap_pct: 90.0
       gpu_thermal_soft_limit_c: 83.0
-      gpu_thermal_hard_limit_c: 90.0
-      clear_cuda_cache_every_n_units: 25
+      gpu_thermal_hard_limit_c: 100.0
+      clear_cuda_cache_every_n_units: 10
 
 protocol:
   n_splits: 5

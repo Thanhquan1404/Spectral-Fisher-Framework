@@ -96,6 +96,36 @@ class RQ2RobustnessUseCase:
         self._fitted_model_cache: dict[tuple[str, str, int, int], tuple[Any, float, float, float, float]] = {}
         self._units_since_cache_clear: int = 0
 
+    def _reclaim_runtime_memory(self) -> None:
+        """Release cached fitted detectors and clear CUDA memory pools under pressure."""
+        for det, *_ in list(self._fitted_model_cache.values()):
+            if hasattr(det, "release_resources"):
+                try:
+                    det.release_resources()
+                except Exception:
+                    pass
+        self._fitted_model_cache.clear()
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _clear_cuda_cache_if_needed(bundle: ExperimentBundle) -> None:
+        if "cuda" in bundle.hardware.device:
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+        gc.collect()
+
     def execute(
         self,
         bundle: ExperimentBundle,
@@ -257,6 +287,8 @@ class RQ2RobustnessUseCase:
             if tracker is not None:
                 tracker.finish(status="FAILED", error_summary=str(exc))
             raise
+        finally:
+            self._reclaim_runtime_memory()
 
         succeeded = sum(1 for u in all_unit_results if u.status == "OK")
         failed = sum(1 for u in all_unit_results if u.status != "OK")
@@ -294,10 +326,84 @@ class RQ2RobustnessUseCase:
             completed_map = self.checkpoint_store.load_completed_units(stressor_name)
 
         for ds_idx, ds_name in enumerate(active_datasets, start=1):
-            if self.hardware_tracker is not None:
+            protocol = bundle.protocol
+            sweep_label = f"{stressor_name}:{noise_level:g}"
+
+            # Fast-skip dataset load/split/preprocessing if all units are already checkpointed.
+            if self.resume and completed_map:
+                resumed_ds_units: list[RQ2UnitResult] = []
+                all_present = True
+                for model_name, model_spec in bundle.models.items():
+                    seeds = resolve_seeds_for_model(model_spec, protocol)
+                    for fold_i in range(1, protocol.n_splits + 1):
+                        for seed in seeds:
+                            ckey = (ds_name, model_name, noise_level, fold_i, seed)
+                            if ckey not in completed_map:
+                                all_present = False
+                                break
+                            resumed_ds_units.append(completed_map[ckey])
+                        if not all_present:
+                            break
+                    if not all_present:
+                        break
+
+                if all_present:
+                    if tracker is not None:
+                        tracker.begin_dataset(
+                            dataset_name=ds_name,
+                            dataset_index=ds_idx,
+                            n_samples=0,
+                            n_features=0,
+                            outlier_count=0,
+                            sweep_label=sweep_label,
+                        )
+                        idx_cursor = 0
+                        for model_idx, (model_name, model_spec) in enumerate(bundle.models.items(), start=1):
+                            seeds = resolve_seeds_for_model(model_spec, protocol)
+                            for fold_i in range(1, protocol.n_splits + 1):
+                                for seed_idx, seed in enumerate(seeds, start=1):
+                                    unit = resumed_ds_units[idx_cursor]
+                                    idx_cursor += 1
+                                    tracker.begin_step(
+                                        model_name=model_name,
+                                        model_index=model_idx,
+                                        model_family=model_spec.family,
+                                        fold_index=fold_i,
+                                        fold_total=protocol.n_splits,
+                                        seed=seed,
+                                        seed_index=seed_idx,
+                                        seed_total=len(seeds),
+                                        phase="RESUMED",
+                                    )
+                                    if unit.status == "OK" and unit.metrics and unit.resources:
+                                        tracker.record_unit_success(
+                                            aucpr=unit.metrics.aucpr,
+                                            aucroc=unit.metrics.aucroc,
+                                            accuracy=unit.metrics.accuracy,
+                                            mcc=unit.metrics.mcc,
+                                            f1=unit.metrics.f1,
+                                            precision=unit.metrics.precision,
+                                            recall=unit.metrics.recall,
+                                            time_train=unit.resources.time_train,
+                                            time_test=unit.resources.time_test,
+                                            peak_memory_mb=unit.resources.peak_memory_mb,
+                                            memory_delta_mb=unit.resources.memory_delta_mb,
+                                        )
+                                    else:
+                                        tracker.record_unit_failure(
+                                            error_message=unit.error_message or "Resumed failure"
+                                        )
+                    units.extend(resumed_ds_units)
+                    continue
+
+            if self.governor is not None:
+                self.governor.gate_before_step(
+                    f"load:{ds_name}",
+                    reclaim_callback=self._reclaim_runtime_memory,
+                )
+            elif self.hardware_tracker is not None:
                 self.hardware_tracker.check_safety_tripwires()
 
-            protocol = bundle.protocol
             try:
                 loaded = self.data_repository.load_dataset(
                     bundle.data_pool.subdir,
@@ -348,10 +454,10 @@ class RQ2RobustnessUseCase:
                                 tracker.record_unit_failure(error_message=str(exc))
                 continue
 
-            sweep_label = f"{stressor_name}:{noise_level:g}"
+            ds_loaded_name = loaded.name
             if tracker is not None:
                 tracker.begin_dataset(
-                    dataset_name=loaded.name,
+                    dataset_name=ds_loaded_name,
                     dataset_index=ds_idx,
                     n_samples=loaded.n_samples,
                     n_features=loaded.n_features,
@@ -366,11 +472,14 @@ class RQ2RobustnessUseCase:
                 scaler_name=protocol.preprocessing.scaler,
                 base_seed=protocol.base_seed,
             )
+            # Release raw loaded dataset and unscaled folds immediately; keep only 5 unique prepared folds in RAM.
+            del loaded, folds
+            gc.collect()
 
             ds_units = self._run_models_on_folds(
                 bundle=bundle,
                 run_id=run_id,
-                dataset_name=loaded.name,
+                dataset_name=ds_loaded_name,
                 stressor_name=stressor_name,
                 noise_level=noise_level,
                 prepared_folds=prepared_folds,
@@ -379,6 +488,8 @@ class RQ2RobustnessUseCase:
                 completed_map=completed_map,
             )
             units.extend(ds_units)
+            del prepared_folds
+            gc.collect()
 
         return units
 
@@ -609,24 +720,34 @@ class RQ2RobustnessUseCase:
                             remaining_after_reuse.append((fold_struct, seed))
                     pending_items = remaining_after_reuse
 
-                # Group by training sample count for tensor stack shape compatibility
-                size_groups: dict[int, list[tuple[_StressedFold, int]]] = {}
+                # Group by (N, fold_index) on 6GB (M=5 per-fold seed batching) or by N on higher-M GPUs.
+                max_allowed = bundle.hardware.max_batched_models or 25
+                batch_by_fold = max_allowed <= max(1, len(seeds))
+                size_groups: dict[tuple[int, int], list[tuple[_StressedFold, int]]] = {}
                 for fold_struct, seed in pending_items:
-                    size_groups.setdefault(len(fold_struct.X_train_normal), []).append((fold_struct, seed))
+                    group_key = (
+                        len(fold_struct.X_train_normal),
+                        fold_struct.fold.fold_index if batch_by_fold else 0,
+                    )
+                    size_groups.setdefault(group_key, []).append((fold_struct, seed))
 
+                model_bs = int(model_spec.params.get("batch_size", 64))
                 unbatched_fallback: list[tuple[_StressedFold, int]] = []
-                for n_tr, group_items in size_groups.items():
+                for (n_tr, _fold_key), group_items in size_groups.items():
                     curr_items = list(group_items)
                     while curr_items:
                         d_feat = curr_items[0][0].X_train_normal.shape[1]
                         m_cap = (
                             self.governor.compute_dynamic_m(
-                                n_tr, d_feat, base_m=len(curr_items)
+                                n_tr,
+                                d_feat,
+                                base_m=len(curr_items),
+                                model_name=model_name,
+                                batch_size=model_bs,
                             )
                             if self.governor
                             else len(curr_items)
                         )
-                        max_allowed = bundle.hardware.max_batched_models or 25
                         m_cap = max(1, min(m_cap, max_allowed, len(curr_items)))
 
                         batch_slice = curr_items[:m_cap]
@@ -657,7 +778,10 @@ class RQ2RobustnessUseCase:
                             )
 
                         if self.governor is not None:
-                            self.governor.gate_before_step(f"{dataset_name}:{model_name}")
+                            self.governor.gate_before_step(
+                                f"{dataset_name}:{model_name}",
+                                reclaim_callback=self._reclaim_runtime_memory,
+                            )
 
                         try:
                             batch_res, el_sec, p_mb, d_mb = self.resource_tracker.measure_call(
@@ -744,7 +868,10 @@ class RQ2RobustnessUseCase:
                             phase="FITTING_FALLBACK",
                         )
                     if self.governor is not None:
-                        self.governor.gate_before_step(f"{dataset_name}:{model_name}")
+                        self.governor.gate_before_step(
+                            f"{dataset_name}:{model_name}",
+                            reclaim_callback=self._reclaim_runtime_memory,
+                        )
                     unit, detector = self._run_single_unit_with_detector(
                         bundle=bundle,
                         run_id=run_id,
@@ -763,6 +890,16 @@ class RQ2RobustnessUseCase:
                     units.append(unit)
                     if self.checkpoint_store:
                         self.checkpoint_store.record_unit(unit)
+                    if detector is not None and hasattr(detector, "release_resources"):
+                        detector.release_resources()
+                    self._units_since_cache_clear += 1
+
+                clear_thresh = bundle.hardware.clear_cuda_cache_every_n_units
+                if self._units_since_cache_clear >= clear_thresh:
+                    self._clear_cuda_cache_if_needed(bundle)
+                    self._units_since_cache_clear = 0
+                else:
+                    gc.collect()
 
                 continue
 
@@ -902,7 +1039,10 @@ class RQ2RobustnessUseCase:
                         )
 
                     if self.governor is not None:
-                        self.governor.gate_before_step(f"{dataset_name}:{model_name}")
+                        self.governor.gate_before_step(
+                            f"{dataset_name}:{model_name}",
+                            reclaim_callback=self._reclaim_runtime_memory,
+                        )
 
                     unit, detector = self._run_single_unit_with_detector(
                         bundle=bundle,
@@ -929,6 +1069,17 @@ class RQ2RobustnessUseCase:
                         and detector is not None
                         and unit.status == "OK"
                     ):
+                        # Offload PyTorch weights to Host RAM while cached so VRAM remains free.
+                        if hasattr(detector, "offload_to_cpu"):
+                            try:
+                                detector.offload_to_cpu()
+                            except Exception:
+                                pass
+                        if len(self._fitted_model_cache) >= 50:
+                            oldest_key = next(iter(self._fitted_model_cache))
+                            old_det, *_ = self._fitted_model_cache.pop(oldest_key)
+                            if hasattr(old_det, "release_resources"):
+                                old_det.release_resources()
                         self._fitted_model_cache[(dataset_name, model_name, fold_idx, seed)] = (
                             detector,
                             unit.threshold or 0.0,
@@ -936,6 +1087,8 @@ class RQ2RobustnessUseCase:
                             unit.resources.peak_memory_mb if unit.resources else 0.0,
                             unit.resources.memory_delta_mb if unit.resources else 0.0,
                         )
+                    elif detector is not None and hasattr(detector, "release_resources"):
+                        detector.release_resources()
 
                     if tracker is not None:
                         if unit.status == "OK" and unit.metrics and unit.resources:

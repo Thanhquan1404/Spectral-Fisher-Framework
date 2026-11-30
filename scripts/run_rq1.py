@@ -34,6 +34,7 @@ from src.infrastructure.models.storage_model_loader import StorageModelLoader
 from src.infrastructure.persistence.experiment_result_store import FileExperimentResultStore
 from src.infrastructure.persistence.progress_snapshot_store import JsonProgressSnapshotStore
 from src.infrastructure.reporting.rq1_figure_exporter import MatplotlibRQ1FigureExporter
+from src.infrastructure.tracking.hardware_governor import HardwareGovernor
 from src.infrastructure.tracking.hardware_telemetry_tracker import HardwareTelemetryTracker
 from src.infrastructure.tracking.metric_evaluator import SklearnMetricEvaluator
 from src.infrastructure.tracking.resource_tracker import PsutilResourceTracker
@@ -313,6 +314,15 @@ def main(argv: list[str] | None = None) -> int:
         ranking_metric=dash_cfg.comparison_panel.ranking_metric,
     )
 
+    hw_tracker = HardwareTelemetryTracker(
+        ram_limit_pct=bundle.hardware.max_hardware_usage_pct,
+        thermal_limit_c=bundle.hardware.gpu_thermal_hard_limit_c,
+        gpu_thermal_limit_c=bundle.hardware.gpu_thermal_hard_limit_c,
+        vram_limit_pct=bundle.hardware.max_hardware_usage_pct,
+    )
+    governor = HardwareGovernor(profile=bundle.hardware, telemetry_tracker=hw_tracker)
+    governor.apply_process_caps()
+
     use_case = RQ1EffectivenessUseCase(
         data_repository=AdbenchDataRepository(data_root=bundle.paths.data_root),
         cv_splitter=SklearnStratifiedSplitter(),
@@ -325,7 +335,8 @@ def main(argv: list[str] | None = None) -> int:
         statistical_tester=ScipyStatisticalAnalyzer(),
         result_store=FileExperimentResultStore(),
         reporting=None if args.no_figures else MatplotlibRQ1FigureExporter(),
-        hardware_tracker=HardwareTelemetryTracker(ram_limit_pct=90.0, thermal_limit_c=90.0),
+        hardware_tracker=hw_tracker,
+        governor=governor,
     )
 
     try:

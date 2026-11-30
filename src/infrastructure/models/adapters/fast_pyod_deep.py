@@ -106,12 +106,20 @@ class AcceleratedDeepSVDD(BaseDetector):
             dropout_rate=self.dropout_rate,
         ).to(self.resolved_device)
 
-        X_tensor = torch.from_numpy(X_arr).to(self.resolved_device)
+        # Keep training dataset strictly in Host RAM and stream mini-batches to GPU.
+        X_cpu = torch.from_numpy(np.ascontiguousarray(X_arr, dtype=np.float32))
 
-        # Initialize center c to mean representation with eps clamp
+        # Initialize center c to mean representation via chunked Host-RAM streaming
         self.net.eval()
         with torch.no_grad():
-            self.c = torch.mean(self.net(X_tensor), dim=0)
+            eval_bs = 2048
+            sum_rep: torch.Tensor | None = None
+            for i in range(0, n_samples, eval_bs):
+                chunk = X_cpu[i : i + eval_bs].to(self.resolved_device, non_blocking=True)
+                rep = self.net(chunk)
+                chunk_sum = torch.sum(rep, dim=0)
+                sum_rep = chunk_sum if sum_rep is None else (sum_rep + chunk_sum)
+            self.c = sum_rep / float(max(1, n_samples))
             eps = 0.1
             self.c[(torch.abs(self.c) < eps) & (self.c < 0)] = -eps
             self.c[(torch.abs(self.c) < eps) & (self.c > 0)] = eps
@@ -128,11 +136,11 @@ class AcceleratedDeepSVDD(BaseDetector):
 
         self.net.train()
         for _ in range(self.epochs):
-            perm = torch.randperm(n_samples, device=self.resolved_device)
+            perm_cpu = torch.randperm(n_samples)
             epoch_loss = 0.0
             for i in range(0, n_samples, effective_bs):
-                idx = perm[i : i + effective_bs]
-                batch = X_tensor[idx]
+                idx_cpu = perm_cpu[i : i + effective_bs]
+                batch = X_cpu[idx_cpu].to(self.resolved_device, non_blocking=True)
                 optimizer.zero_grad(set_to_none=True)
                 rep = self.net(batch)
                 dist = torch.sum((rep - self.c) ** 2, dim=1)
@@ -151,6 +159,20 @@ class AcceleratedDeepSVDD(BaseDetector):
         self.decision_scores_ = self.decision_function(X_arr)
         self.threshold_ = float(np.quantile(self.decision_scores_, 1.0 - self.contamination))
         return self
+
+    def offload_to_cpu(self) -> None:
+        """Move PyTorch weights and buffers to Host RAM so cached models occupy 0 VRAM."""
+        if self.net is not None:
+            self.net.to("cpu")
+        if self.c is not None:
+            self.c = self.c.cpu()
+        self.resolved_device = torch.device("cpu")
+
+    def release_resources(self) -> None:
+        """Release PyTorch module references from GPU/RAM."""
+        self.net = None
+        self.c = None
+        self.decision_scores_ = None
 
     def decision_function(self, X: np.ndarray) -> np.ndarray:
         if self.net is None or self.c is None:
@@ -277,7 +299,8 @@ class AcceleratedAutoEncoder(BaseDetector):
             dropout_rate=self.dropout_rate,
         ).to(self.resolved_device)
 
-        X_tensor = torch.from_numpy(X_arr).to(self.resolved_device)
+        # Keep training dataset strictly in Host RAM and stream mini-batches to GPU.
+        X_cpu = torch.from_numpy(np.ascontiguousarray(X_arr, dtype=np.float32))
 
         # Resilient batch sizing preventing empty DataLoader or single-sample BN collapse
         effective_bs = max(1, min(self.batch_size, n_samples))
@@ -289,14 +312,14 @@ class AcceleratedAutoEncoder(BaseDetector):
 
         self.net.train()
         for _ in range(self.epoch_num):
-            perm = torch.randperm(n_samples, device=self.resolved_device)
+            perm_cpu = torch.randperm(n_samples)
             # Never drop all batches! Only drop single trailing item if n_samples > effective_bs
             for i in range(0, n_samples, effective_bs):
-                batch_indices = perm[i : i + effective_bs]
+                batch_indices = perm_cpu[i : i + effective_bs]
                 # If trailing batch has size 1 and we have other samples, skip trailing 1 to prevent BN error
                 if len(batch_indices) == 1 and n_samples > 1 and effective_bn:
                     continue
-                batch = X_tensor[batch_indices]
+                batch = X_cpu[batch_indices].to(self.resolved_device, non_blocking=True)
                 optimizer.zero_grad(set_to_none=True)
                 recon = self.net(batch)
                 loss = F.mse_loss(recon, batch)
@@ -306,6 +329,17 @@ class AcceleratedAutoEncoder(BaseDetector):
         self.decision_scores_ = self.decision_function(X_arr)
         self.threshold_ = float(np.quantile(self.decision_scores_, 1.0 - self.contamination))
         return self
+
+    def offload_to_cpu(self) -> None:
+        """Move PyTorch weights to Host RAM so cached models occupy 0 VRAM."""
+        if self.net is not None:
+            self.net.to("cpu")
+        self.resolved_device = torch.device("cpu")
+
+    def release_resources(self) -> None:
+        """Release PyTorch module references from GPU/RAM."""
+        self.net = None
+        self.decision_scores_ = None
 
     def decision_function(self, X: np.ndarray) -> np.ndarray:
         if self.net is None:
@@ -391,7 +425,7 @@ class AcceleratedDIF(DIF):
         ensemble_seeds = np.random.randint(0, 100000, self.n_ensemble)
 
         for i in range(self.n_ensemble):
-            net = MLPnet(**network_params).to(self.device)
+            net = MLPnet(**network_params)
             torch.manual_seed(int(ensemble_seeds[i]))
 
             for name, param in net.named_parameters():
@@ -416,6 +450,33 @@ class AcceleratedDIF(DIF):
         self.decision_scores_ = self.decision_function(X_raw)
         self._process_decision_scores()
         return self
+
+    def _deep_representation(self, net: Any, X: np.ndarray) -> np.ndarray:
+        """Temporarily place ensemble MLP on self.device for forward chunks, then offload to CPU."""
+        target_device = self.device
+        moved = False
+        if target_device is not None and str(target_device) != "cpu":
+            net.to(target_device)
+            moved = True
+        try:
+            return super()._deep_representation(net, X)
+        finally:
+            if moved:
+                net.to("cpu")
+
+    def offload_to_cpu(self) -> None:
+        """Ensure all ensemble networks sit in Host RAM rather than VRAM."""
+        for net in getattr(self, "net_lst", []):
+            if hasattr(net, "to"):
+                net.to("cpu")
+        self.device = "cpu"
+
+    def release_resources(self) -> None:
+        """Release ensemble networks and cached representations."""
+        self.net_lst = []
+        self.iForest_lst = []
+        self.x_reduced_lst = []
+        self.decision_scores_ = None
 
     def _cal_score(self, ensemble_leaves: np.ndarray) -> np.ndarray:
         """Vectorized NumPy + CSR evaluation replacing O(N*nodes) dense Python loop."""
