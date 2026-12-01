@@ -31,14 +31,17 @@ If you are resuming an interrupted local RQ2 run (for example `outputs/RQ2_full_
 2. Select a Cloud GPU runtime: **Runtime → Change runtime type → GPU** (T4 16 GB, L4 24 GB, or A100 40/80 GB).
 3. In **Cell 2 (Drive Mount & Symlinks)**:
    - Keep `USE_COLAB_DRIVE = True` and verify `DRIVE_DATA_DIR`, `DRIVE_OUTPUTS_DIR`, and `DRIVE_LOGS_DIR`.
-   - Choose `REPO_SOURCE = "drive"` (if you uploaded the repo to Drive) or `"git_clone"` (with `GIT_REPO_URL`).
+   - Choose `REPO_SOURCE = "drive"` (if you uploaded the repo to Drive) or `"git_clone"` (defaults to `GIT_BRANCH = "experiment/research_question_2_noise_stress"`).
    - The notebook symlinks `adbench/`, `outputs/`, and `logs/` inside the runtime directly to Google Drive so every checkpoint unit is saved persistently as it completes.
 4. In **Cell 4 (Model & Experiment Configuration)**:
+   - **CPU Smoke Test (`CPU_SMOKE_TEST = True`)**: Runs a fast Standard CPU verification (`--hardware cpu_only --processors 2`, `SFF_OD IForest`, `max_samples=500`, `n_splits=2`, `seeds=42`) before switching to GPU. Set `CPU_SMOKE_TEST = False` for full GPU runs.
    - **Manual model selection**: Set `MODELS` to a space/comma-separated list (e.g. `"DRLAD NeuTraL_AD DeepSVDD AutoEncoder LUNAR DIF"`) or `"ALL"` to run every model in the preset.
    - **Sample cap (`MAX_SAMPLES`)**:
      - Use `0` for full datasets on high-VRAM Cloud GPUs.
      - Use `10000` if resuming an existing local run that was created with `--max-samples 10000`.
    - **Resuming after Colab disconnect (RQ2)**: Keep `RUN_ID` fixed to your run folder name and set `RESUME = True` (`--resume`). Already-completed datasets are fast-skipped before loading `.npz` files.
+5. In **Cell 6 (Inspect & Retrieve Results)**:
+   - Verifies `logs/progress_state.json`, output CSVs, and RQ2 `checkpoints/*_units.jsonl`, and packages `outputs/` + `logs/` into a `.tar.gz` archive (set `DOWNLOAD_ARCHIVE = True` if running without Google Drive).
 
 ---
 
