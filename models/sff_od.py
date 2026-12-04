@@ -1,23 +1,27 @@
 """
 Spectral Fisher Framework for Outlier Detection (SFF-OD).
 
-This module contains the primary model class SFF_OD which learns a low-dimensional
-projection subspace preserving local manifold structures while maximizing global
-separability. Reconstruction errors (Structural Deviance Scores) are computed via
-nearest-neighbor distance calculations in the projection subspace.
+Standalone model definition stored under models/ outside src/.
+Learns a low-dimensional projection subspace preserving local manifold structures
+while maximizing global separability. Outlier scores are computed via nearest-neighbor
+distance calculations in the projection subspace.
+Feature scaling is handled strictly upstream in src/ preprocessing pipelines.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 import numpy as np
 from scipy import sparse
 from scipy.linalg import eigh
 from sklearn.neighbors import NearestNeighbors
 
-from .W_matrix import construct_W
+from ._base import StandaloneDetectorBase
+from .w_matrix import construct_W
 
 
-class SFF_OD:
+class SFF_OD(StandaloneDetectorBase):
     """
     Spectral Fisher Framework for Outlier Detection (SFF-OD).
 
@@ -33,8 +37,9 @@ class SFF_OD:
         contamination: float = 0.01,
         min_eigenvalue: float = 1e-6,
         gamma: float = 1e-3,
-        metric: str = "binary"
-    ):
+        metric: str = "binary",
+        n_jobs: int = -1,
+    ) -> None:
         """
         Parameters
         ----------
@@ -54,6 +59,7 @@ class SFF_OD:
         self.min_eigenvalue = min_eigenvalue
         self.gamma = gamma
         self.metric = metric
+        self.n_jobs = n_jobs
 
         self.theta: np.ndarray | None = None
         self.threshold: float | None = None
@@ -75,7 +81,7 @@ class SFF_OD:
         S_glob : ndarray of shape (n_features, n_features)
             Global scatter matrix (X^T * D_mat * X).
         """
-        W = construct_W(X, k_neighbors=self.k_neighbors, metric=self.metric)
+        W = construct_W(X, k_neighbors=self.k_neighbors, metric=self.metric, n_jobs=self.n_jobs)
 
         # Compute degree vector and diagonal degree matrix
         d_vec = np.array(W.sum(axis=1)).flatten()
@@ -103,8 +109,8 @@ class SFF_OD:
         theta : ndarray of shape (n_features, n_components)
             Optimal projection matrix.
         """
-        # Decompose the global degree scatter matrix
-        eigvals_g, Q = eigh(S_glob)
+        # Decompose the global degree scatter matrix (in float64 for absolute eigenvalue stability)
+        eigvals_g, Q = eigh(S_glob.astype(np.float64))
         idx_g = np.argsort(eigvals_g)[::-1]
         eigvals_g = eigvals_g[idx_g]
         Q = Q[:, idx_g]
@@ -129,8 +135,8 @@ class SFF_OD:
         gamma_scaled = self.gamma * np.trace(S_projected) / k
         S_reg = S_projected + gamma_scaled * np.eye(k)
 
-        # Decompose the regularized intrinsic matrix
-        eigvals_prime, B = eigh(S_reg)
+        # Decompose the regularized intrinsic matrix (in float64)
+        eigvals_prime, B = eigh(S_reg.astype(np.float64))
         idx_p = np.argsort(eigvals_prime)
         B_sorted = B[:, idx_p]
         eigvals_prime_sorted = eigvals_prime[idx_p]
@@ -139,9 +145,9 @@ class SFF_OD:
         inv_sqrt_prime = 1.0 / np.sqrt(np.maximum(eigvals_prime_sorted, self.min_eigenvalue))
         theta = Q_k @ D_inv_sqrt @ B_sorted @ np.diag(inv_sqrt_prime)
 
-        return theta
+        return theta.astype(np.float32)
 
-    def fit(self, X_train: np.ndarray) -> "SFF_OD":
+    def fit(self, X_train: Any) -> "SFF_OD":
         """
         Fit SFF-OD to preprocessed training data.
 
@@ -156,7 +162,7 @@ class SFF_OD:
         self : SFF_OD
             Fitted estimator instance.
         """
-        X_arr = np.asarray(X_train, dtype=np.float64)
+        X_arr = np.asarray(X_train, dtype=np.float32)
 
         S_int, S_glob = self._compute_manifold_matrices(X_arr)
         self.theta = self._compute_projection_matrix(S_int, S_glob)
@@ -168,7 +174,7 @@ class SFF_OD:
         self.nn_model = NearestNeighbors(
             n_neighbors=k_eff,
             algorithm="auto",
-            n_jobs=-1
+            n_jobs=self.n_jobs,
         ).fit(projected_train)
 
         # Compute 1st nearest neighbor distance (ignoring self at index 0)
@@ -183,7 +189,7 @@ class SFF_OD:
 
         return self
 
-    def transform(self, X: np.ndarray) -> np.ndarray:
+    def transform(self, X: Any) -> np.ndarray:
         """
         Project data features into the learned SFF structural subspace.
 
@@ -204,10 +210,10 @@ class SFF_OD:
         """
         if self.theta is None:
             raise RuntimeError("Model is not fitted. Please call fit() before transform().")
-        X_arr = np.asarray(X, dtype=np.float64)
-        return X_arr @ self.theta
+        X_arr = np.asarray(X, dtype=np.float32)
+        return (X_arr @ self.theta).astype(np.float32)
 
-    def decision_function(self, X: np.ndarray) -> np.ndarray:
+    def decision_function(self, X: Any) -> np.ndarray:
         """
         Compute the Structural Deviance Score for each input sample.
 
@@ -232,7 +238,7 @@ class SFF_OD:
         distances, _ = self.nn_model.kneighbors(projected_test, n_neighbors=1)
         return distances.ravel()
 
-    def predict(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def predict(self, X: Any) -> tuple[np.ndarray, np.ndarray]:
         """
         Predict binary anomaly classes and probability estimates.
 

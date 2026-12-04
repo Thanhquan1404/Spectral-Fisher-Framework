@@ -43,6 +43,8 @@ models:
       batch_size: 64
       lr: 0.001
       contamination: 0.1
+      preprocessing: false
+      verbose: 0
 
   AutoEncoder:
     family: "deep"

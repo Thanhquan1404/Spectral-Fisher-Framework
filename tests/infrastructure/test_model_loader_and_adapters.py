@@ -70,14 +70,18 @@ def test_sff_od_double_scaling_removed_and_adapter_runs_with_overrides() -> None
         params=dict(sff_yaml["params"]),
     )
 
+    hw = HardwareProfile(name="cpu_p2", device="cpu", num_workers=2)
     loaded = factory.loader.load_raw_model(
         spec,
+        hardware=hw,
         params_override={"k_neighbors": 5, "gamma": 0.05, "metric": "heat"},
     )
     assert not hasattr(loaded.raw_instance, "scaler")
     assert loaded.resolved_params["k_neighbors"] == 5
     assert loaded.resolved_params["gamma"] == pytest.approx(0.05)
     assert loaded.resolved_params["metric"] == "heat"
+    assert loaded.resolved_params["n_jobs"] == 2
+    assert loaded.raw_instance.n_jobs == 2
 
     # Non-uniformly scaled features should NOT be invisibly re-standardized inside SFF_OD
     X_train, X_test = _make_synthetic_split(seed=7)
@@ -85,11 +89,13 @@ def test_sff_od_double_scaling_removed_and_adapter_runs_with_overrides() -> None
     X_train_scaled = X_train * scale_vec
     X_test_scaled = X_test * scale_vec
 
-    detector_scaled = factory.create_detector(spec, params_override={"k_neighbors": 5})
+    detector_scaled = factory.create_detector(spec, hardware=hw, params_override={"k_neighbors": 5})
     assert isinstance(detector_scaled, ModelPort)
     detector_scaled.fit(X_train_scaled)
     scores_aniso = detector_scaled.decision_function(X_test_scaled)
     proj_aniso = detector_scaled.transform(X_test_scaled)
+    assert scores_aniso.dtype == np.float32
+    assert proj_aniso.dtype == np.float32
 
     detector_unit = factory.create_detector(spec, params_override={"k_neighbors": 5})
     detector_unit.fit(X_train)
@@ -228,3 +234,58 @@ def test_pyod_lazy_loader_and_adapter_with_mocked_pyod_module(monkeypatch: pytes
     labels, scores = detector.predict_scores(X_test)
     assert scores.shape == (X_test.shape[0],)
     assert labels.shape == (X_test.shape[0],)
+
+
+def test_pyod_deepsvdd_dynamic_in_features_and_alias_resolution() -> None:
+    factory = ModelAdapterFactory()
+    deep_yaml = load_yaml_file(REPO_ROOT / "configs" / "model" / "deep_baselines.yaml")["models"]["DeepSVDD"]
+    assert "in_features" not in deep_yaml["params"], "Static in_features should not be present in deep_baselines.yaml"
+    assert "n_features" not in deep_yaml["params"], "Static n_features should not be present in deep_baselines.yaml"
+
+    spec = ModelSpec(
+        name="DeepSVDD",
+        group="deep_baselines",
+        family=deep_yaml["family"],
+        adapter=deep_yaml["adapter"],
+        deterministic=bool(deep_yaml["deterministic"]),
+        device_policy=deep_yaml["device_policy"],
+        params=dict(deep_yaml["params"]),
+    )
+
+    # 1. Verify dynamic in_features override maps to n_features and lr maps to learning_rate
+    loaded = factory.loader.load_raw_model(
+        spec,
+        params_override={"in_features": 8, "epochs": 2, "batch_size": 16, "verbose": 0},
+    )
+    assert loaded.resolved_params["n_features"] == 8
+    assert loaded.resolved_params["epochs"] == 2
+    assert loaded.resolved_params["learning_rate"] == pytest.approx(0.001)
+
+    # 2. Verify fallback default avoids crash when loaded without prior knowledge of features
+    loaded_default = factory.loader.load_raw_model(
+        spec,
+        params_override={"epochs": 1, "verbose": 0},
+    )
+    assert loaded_default.resolved_params["n_features"] == 1
+
+    # 3. Verify detector fit() dynamically adapts to actual X_train feature dimension
+    rng = np.random.default_rng(42)
+    X_train = rng.normal(size=(24, 7)).astype(np.float64)
+    X_test = rng.normal(size=(10, 7)).astype(np.float64)
+
+    detector = factory.create_detector(
+        spec,
+        params_override={"epochs": 2, "batch_size": 8, "verbose": 0},
+    )
+    assert isinstance(detector, ModelPort)
+    detector.fit(X_train)
+    assert detector.is_fitted is True
+
+    test_scores = detector.decision_function(X_test)
+    assert test_scores.shape == (10,)
+    assert np.all(np.isfinite(test_scores))
+
+    labels, scores = detector.predict_scores(X_test, threshold=0.5)
+    assert labels.shape == (10,)
+    assert scores.shape == (10,)
+

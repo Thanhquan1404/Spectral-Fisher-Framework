@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 import math
+import shutil
 from dataclasses import dataclass
 from matplotlib.patches import Rectangle
 
@@ -130,6 +131,11 @@ class MatplotlibRQ1FigureExporter:
             cmp_path = out_dir
             self._plot_score_boxplot(cmp_path, total_summaries)
             saved["figure_models_score_comparison"] = str(cmp_path)
+            primary_score = out_dir / "rq1_score_aucpr.png"
+            if primary_score.is_file():
+                cmp_file = out_dir / "models_score_comparison.png"
+                shutil.copy2(primary_score, cmp_file)
+                saved["figure_models_score_comparison"] = str(cmp_file)
 
         return saved
 

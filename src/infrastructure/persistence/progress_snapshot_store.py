@@ -14,11 +14,25 @@ from src.domain.entities.observability import (
     DatasetComparisonSummary,
     ExecutionCursor,
     ExperimentSetupSummary,
+    HardwareTelemetry,
     ModelMetricsSnapshot,
     ModelProgressSummary,
     ProgressCounters,
     ProgressState,
 )
+
+import time
+
+def safe_replace(src_path: Path, dst_path: Path):
+    max_retries = 10
+    for attempt in range(max_retries):
+        try:
+            os.replace(src_path, dst_path)
+            return
+        except PermissionError:
+            if attempt == max_retries - 1:
+                raise  # Re-raise the last error if all retries fail
+            time.sleep(0.1)  # Wait 100ms before retrying
 
 
 def _atomic_write_json(target_path: Path, payload: Mapping[str, Any]) -> None:
@@ -35,7 +49,7 @@ def _atomic_write_json(target_path: Path, payload: Mapping[str, Any]) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_path, target_path)
+        safe_replace(tmp_path, target_path)
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
@@ -160,6 +174,31 @@ def _dict_to_state(raw: Mapping[str, Any]) -> ProgressState:
         for item in raw.get("dataset_comparisons", [])
     )
 
+    hw_raw = raw.get("hardware")
+    hardware = (
+        HardwareTelemetry(
+            cpu_temperature_c=(
+                float(hw_raw["cpu_temperature_c"])
+                if hw_raw.get("cpu_temperature_c") is not None
+                else None
+            ),
+            thermal_status=str(hw_raw.get("thermal_status", "NORMAL")),
+            is_throttled=bool(hw_raw.get("is_throttled", False)),
+            allocated_processors=int(hw_raw.get("allocated_processors", 1)),
+            max_allowed_processors=int(hw_raw.get("max_allowed_processors", 3)),
+            policy_label=str(hw_raw.get("policy_label", "STANDARD_MAX_3")),
+            cpu_percent=float(hw_raw.get("cpu_percent", 0.0)),
+            total_ram_gb=float(hw_raw.get("total_ram_gb", 0.0)),
+            used_ram_gb=float(hw_raw.get("used_ram_gb", 0.0)),
+            system_ram_percent=float(hw_raw.get("system_ram_percent", 0.0)),
+            is_memory_critical=bool(hw_raw.get("is_memory_critical", False)),
+            data_loading_rss_mb=float(hw_raw.get("data_loading_rss_mb", 0.0)),
+            model_runtime_rss_mb=float(hw_raw.get("model_runtime_rss_mb", 0.0)),
+        )
+        if isinstance(hw_raw, Mapping)
+        else HardwareTelemetry()
+    )
+
     return ProgressState(
         schema_version=str(raw.get("schema_version", "1.0")),
         run_id=str(raw["run_id"]),
@@ -174,6 +213,7 @@ def _dict_to_state(raw: Mapping[str, Any]) -> ProgressState:
         counters=counters,
         model_progress=model_progress,
         dataset_comparisons=comparisons,
+        hardware=hardware,
         error_summary=raw.get("error_summary"),
     )
 

@@ -71,6 +71,38 @@ Compose specific data pool, model groups, hardware profile, or CV protocol overr
   --max-samples 0
 ```
 
+### 4. SFF-OD Evolution Benchmark Modes (`--evolution`)
+Execute research evaluations across the SFF-OD evolution models without mutating existing experiment presets. The `--evolution` flag dynamically injects the chosen evolution variant into the model roster:
+
+```bash
+# Evolution 1.0 (Baseline SFF-OD: Algorithm 1 projection + 1-NN Euclidean scoring)
+.venv/bin/python scripts/run_rq1.py --preset experiment/quick_smoke.yaml --models SFF_OD
+
+# Evolution 1.2 (Hybrid SFF-OD: Algorithm 1 projection + Algorithm 3 Local Tangent-Plane PCA scoring)
+.venv/bin/python scripts/run_rq1.py --preset experiment/quick_smoke.yaml --evolution sff_v1_2 --models SFF_OD_v1_2
+
+# Evolution 2.0 (Streamlined SFF-OD: Algorithm 2 direct intrinsic projection + Algorithm 3 scoring)
+.venv/bin/python scripts/run_rq1.py --preset experiment/quick_smoke.yaml --evolution sff_v2 --models SFF_OD_v2
+
+# Evolution 2.2 (Streamlined SFF-OD: Algorithm 2 direct intrinsic projection + 1-NN Euclidean scoring)
+.venv/bin/python scripts/run_rq1.py --preset experiment/quick_smoke.yaml --evolution sff_v2_2 --models SFF_OD_v2_2
+
+# Full 4-Way 2×2 Factorial Comparison (Run v1.0, v1.2, v2.0, and v2.2 side-by-side on identical folds & seeds)
+.venv/bin/python scripts/run_rq1.py \
+  --preset experiment/paper_rq1_to_rq6.yaml \
+  --run-name rq1_selected_19 \
+  --evolution all \
+  --models SFF_OD SFF_OD_v1_2 SFF_OD_v2 SFF_OD_v2_2
+
+# Smoke verification comparing all evolution versions on a single dataset
+.venv/bin/python scripts/run_rq1.py \
+  --preset experiment/quick_smoke.yaml \
+  --evolution all \
+  --models SFF_OD SFF_OD_v1_2 SFF_OD_v2 SFF_OD_v2_2 \
+  --datasets 14_glass \
+  --no-figures
+```
+
 ---
 
 ## CLI Parameter Reference (`scripts/run_rq1.py`)
@@ -79,6 +111,7 @@ Compose specific data pool, model groups, hardware profile, or CV protocol overr
 | :--- | :--- | :--- |
 | `--config-root` | `configs` | Root directory containing `default.yaml`, presets, data, model, and scenario YAMLs. |
 | `--preset` | `experiment/quick_smoke.yaml` | Experiment preset YAML relative to `--config-root`. |
+| `--evolution` | `None` | Inject SFF-OD evolution models into the benchmark roster (`sff_v1_2`, `sff_v2`, `sff_v2_2`, or `all`). |
 | `--run-name` | `None` | Sub-run key inside a multi-run preset (`rq1_selected_19`, `rq1_all_47`, etc.). |
 | `--scenario` | `None` | Override scenario YAML (e.g. `scenario/rq1_effectiveness.yaml`). |
 | `--data-config` | `None` | Override ADBench pool YAML (`adbench/classical_selected_19.yaml`, `adbench/classical_all_47.yaml`). |

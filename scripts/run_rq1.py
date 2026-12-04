@@ -34,10 +34,11 @@ from src.infrastructure.models.storage_model_loader import StorageModelLoader
 from src.infrastructure.persistence.experiment_result_store import FileExperimentResultStore
 from src.infrastructure.persistence.progress_snapshot_store import JsonProgressSnapshotStore
 from src.infrastructure.reporting.rq1_figure_exporter import MatplotlibRQ1FigureExporter
+from src.infrastructure.tracking.hardware_telemetry_tracker import HardwareTelemetryTracker
 from src.infrastructure.tracking.metric_evaluator import SklearnMetricEvaluator
 from src.infrastructure.tracking.resource_tracker import PsutilResourceTracker
 from src.infrastructure.tracking.statistical_analyzer import ScipyStatisticalAnalyzer
-from src.shared_helpers.config_loader import load_experiment_bundle
+from src.shared_helpers.config_loader import load_experiment_bundle, load_yaml_file
 from src.shared_helpers.dashboard_config_loader import load_dashboard_config
 
 
@@ -84,6 +85,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Filter to specific configured model names (e.g. SFF_OD DVM_AD KNFST).",
     )
     parser.add_argument(
+        "--evolution",
+        default=None,
+        choices=["sff_v1_2", "sff_od_v1_2", "sff_v2", "sff_od_v2", "sff_v2_2", "sff_od_v2_2", "all"],
+        help="Inject SFF-OD evolution model into the benchmark roster ('sff_v1_2', 'sff_v2', 'sff_v2_2', or 'all').",
+    )
+    parser.add_argument(
         "--datasets",
         nargs="+",
         default=None,
@@ -125,6 +132,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Cap samples per dataset (>0), or 0 to disable cap and use full datasets.",
     )
     parser.add_argument(
+        "--processors",
+        type=int,
+        default=None,
+        choices=[1, 2, 3, 4],
+        help="Override hardware processor count (1, 2, 3, or 4 workers).",
+    )
+    parser.add_argument(
         "--run-id",
         default=None,
         help="Explicit run_time_id folder name under outputs/RQ1/ (default: UTC YYYYMMDD_HHMMSS).",
@@ -164,6 +178,33 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _apply_cli_overrides(bundle: ExperimentBundle, args: argparse.Namespace) -> ExperimentBundle:
     models: dict[str, ModelSpec] = dict(bundle.models)
+    if getattr(args, "evolution", None):
+        evo_choice = str(args.evolution).lower().strip()
+        configs_to_load: list[str] = []
+        if evo_choice in ("sff_v1_2", "sff_od_v1_2"):
+            configs_to_load.append("sff_od_v1_2.yaml")
+        elif evo_choice in ("sff_v2", "sff_od_v2"):
+            configs_to_load.append("sff_od_v2.yaml")
+        elif evo_choice in ("sff_v2_2", "sff_od_v2_2"):
+            configs_to_load.append("sff_od_v2_2.yaml")
+        elif evo_choice == "all":
+            configs_to_load.extend(["sff_od_v1_2.yaml", "sff_od_v2.yaml", "sff_od_v2_2.yaml"])
+
+        for cfg_filename in configs_to_load:
+            evo_config_path = Path(args.config_root) / "model" / cfg_filename
+            raw_evo = load_yaml_file(evo_config_path)
+            group = str(raw_evo.get("group", cfg_filename.replace(".yaml", "")))
+            for m_name, cfg in raw_evo.get("models", {}).items():
+                models[m_name] = ModelSpec(
+                    name=m_name,
+                    group=group,
+                    family=str(cfg["family"]),
+                    adapter=str(cfg["adapter"]),
+                    deterministic=bool(cfg.get("deterministic", True)),
+                    device_policy=str(cfg.get("device_policy", "cpu")),
+                    params=dict(cfg.get("params", {})),
+                )
+
     if args.models:
         missing = [m for m in args.models if m not in models]
         if missing:
@@ -207,10 +248,15 @@ def _apply_cli_overrides(bundle: ExperimentBundle, args: argparse.Namespace) -> 
     if args.output_dir is not None:
         paths = replace(paths, outputs_experiments_dir=args.output_dir)
 
+    hardware = bundle.hardware
+    if getattr(args, "processors", None) is not None:
+        hardware = replace(hardware, num_workers=int(args.processors))
+
     return replace(
         bundle,
         protocol=protocol,
         paths=paths,
+        hardware=hardware,
         data_pool=data_pool,
         models=models,
     )
@@ -279,6 +325,7 @@ def main(argv: list[str] | None = None) -> int:
         statistical_tester=ScipyStatisticalAnalyzer(),
         result_store=FileExperimentResultStore(),
         reporting=None if args.no_figures else MatplotlibRQ1FigureExporter(),
+        hardware_tracker=HardwareTelemetryTracker(ram_limit_pct=90.0, thermal_limit_c=90.0),
     )
 
     try:

@@ -12,13 +12,13 @@ from src.domain.ports.model_ports import ModelAdapterFactoryPort, ModelLoaderPor
 def test_model_runtime_entities_validate_invariants() -> None:
     src = ModelSourceSpec(
         adapter_key="sff_od",
-        origin="sff_od_core",
-        target="SFF-OD/models.py",
+        origin="models_folder",
+        target="sff_od.py",
         symbol="SFF_OD",
         adapter_kind="sff_od",
         supports_transform=True,
     )
-    assert src.origin == "sff_od_core"
+    assert src.origin == "models_folder"
     assert src.supports_transform is True
 
     with pytest.raises(ValueError, match="origin"):

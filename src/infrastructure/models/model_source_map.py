@@ -17,19 +17,43 @@ DEFERRED_RQ6_ADAPTERS: frozenset[str] = frozenset(
 )
 
 _MODEL_SOURCE_MAP: dict[str, ModelSourceSpec] = {
-    # Proposed framework & RQ5.2 identity ablation (SFF-OD core at repo root)
+    # Proposed framework & RQ5.2 identity ablation (SFF-OD stored in models/ folder)
     "sff_od": ModelSourceSpec(
         adapter_key="sff_od",
-        origin="sff_od_core",
-        target="models.py",
+        origin="models_folder",
+        target="sff_od.py",
         symbol="SFF_OD",
         adapter_kind="sff_od",
         supports_transform=True,
     ),
+    "sff_od_v1_2": ModelSourceSpec(
+        adapter_key="sff_od_v1_2",
+        origin="models_folder",
+        target="sff_od_v1_2.py",
+        symbol="SFF_OD_v1_2",
+        adapter_kind="sff_od_v1_2",
+        supports_transform=True,
+    ),
+    "sff_od_v2": ModelSourceSpec(
+        adapter_key="sff_od_v2",
+        origin="models_folder",
+        target="sff_od_v2.py",
+        symbol="SFF_OD_v2",
+        adapter_kind="sff_od_v2",
+        supports_transform=True,
+    ),
+    "sff_od_v2_2": ModelSourceSpec(
+        adapter_key="sff_od_v2_2",
+        origin="models_folder",
+        target="sff_od_v2_2.py",
+        symbol="SFF_OD_v2_2",
+        adapter_kind="sff_od_v2_2",
+        supports_transform=True,
+    ),
     "sff_od_nograph": ModelSourceSpec(
         adapter_key="sff_od_nograph",
-        origin="sff_od_core",
-        target="models.py",
+        origin="models_folder",
+        target="sff_od.py",
         symbol="SFF_OD",
         adapter_kind="sff_od",
         supports_transform=True,
