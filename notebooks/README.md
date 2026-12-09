@@ -1,11 +1,12 @@
 # SFF-OD Cloud Notebooks (`notebooks/`)
 
-Self-contained Jupyter notebooks for running **RQ1** and **RQ2** experiments on **Google Colab / Google Studio** with **Google Drive** data & checkpoint persistence.
+Self-contained Jupyter notebooks for running **RQ1**, **RQ2**, and **RQ3** experiments on **Google Colab / Google Studio** with **Google Drive** data & checkpoint persistence.
 
 ## Files
 
 - [`rq1_experiment.ipynb`](rq1_experiment.ipynb) — RQ1 Effectiveness Benchmark (`scripts/run_rq1.py`)
 - [`rq2_experiment.ipynb`](rq2_experiment.ipynb) — RQ2 Robustness & Contamination Benchmark (`scripts/run_rq2.py`) with `--resume` support
+- [`rq3_experiment.ipynb`](rq3_experiment.ipynb) — RQ3 Synthetic Outlier Archetypes Benchmark (`scripts/run_rq3.py`) with Colab Pro T4/L4/A100 auto-tuning & `--resume` support
 
 ---
 

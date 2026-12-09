@@ -47,7 +47,15 @@ def test_default_config_schema_and_generic_profiles() -> None:
     assert cfg["protocol"]["preprocessing"]["fit_on_train_only"] is True
 
     profiles = cfg["hardware"]["profiles"]
-    assert set(profiles.keys()) == {"cpu_only", "apple_silicon_mps", "nvidia_cuda", "nvidia_cuda_6gb"}
+    assert set(profiles.keys()) == {
+        "cpu_only",
+        "apple_silicon_mps",
+        "nvidia_cuda",
+        "nvidia_cuda_6gb",
+        "nvidia_cuda_t4",
+        "nvidia_cuda_l4",
+        "nvidia_cuda_a100",
+    }
     assert profiles["nvidia_cuda"]["device"] == "cuda:0"
     assert profiles["nvidia_cuda"]["amp_enabled"] is True
     assert profiles["nvidia_cuda"]["vram_limit_gb"] == 8.0

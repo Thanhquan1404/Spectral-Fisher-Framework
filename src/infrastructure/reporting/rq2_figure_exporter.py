@@ -17,6 +17,7 @@ import numpy as np
 from src.domain.entities.experiment_results import (
     DatasetModelSummary,
     RQ2NoiseLevelSummary,
+    RQ3ArchetypeSummary,
     StatisticalTestReport,
 )
 from src.domain.ports.experiment_ports import ReportingPort
@@ -200,6 +201,15 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
         statistical_reports: Sequence[StatisticalTestReport],
     ) -> dict[str, str]:
         # RQ1 delegated to MatplotlibRQ1FigureExporter
+        return {}
+
+    def render_rq3_figures(
+        self,
+        *,
+        figures_dir: str,
+        archetype_summaries: Sequence[RQ3ArchetypeSummary],
+        statistical_reports_by_archetype: dict[str, Sequence[StatisticalTestReport]],
+    ) -> dict[str, str]:
         return {}
 
     def render_rq2_figures(

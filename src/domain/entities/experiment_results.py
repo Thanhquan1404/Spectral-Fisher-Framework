@@ -336,3 +336,128 @@ class RQ2RunSummary:
     degradation_summaries: tuple[RQ2DegradationSummary, ...] = ()
     statistical_reports: tuple[StatisticalTestReport, ...] = ()
     artifact_paths: dict[str, str] = field(default_factory=dict)
+
+
+_VALID_SYNTHETIC_ARCHETYPES: tuple[str, ...] = ("global", "cluster", "local", "dependency")
+
+
+@dataclass(frozen=True)
+class SyntheticGenerationSpec:
+    """Configuration contract for ADBench 4-archetype synthetic dataset generation."""
+
+    archetypes: tuple[str, ...] = _VALID_SYNTHETIC_ARCHETYPES
+    seed: int = 42
+    gmm_max_components: int = 5
+    alpha_cluster: float = 5.0
+    alpha_local: float = 5.0
+    global_margin: float = 0.1
+    max_fit_samples: int = 50_000
+    max_samples: int | None = None
+    dependency_mode: str = "gaussian_copula"
+
+    def __post_init__(self) -> None:
+        if not self.archetypes:
+            raise ValueError("SyntheticGenerationSpec.archetypes must not be empty.")
+        invalid = [a for a in self.archetypes if a not in _VALID_SYNTHETIC_ARCHETYPES]
+        if invalid:
+            raise ValueError(
+                f"Unsupported synthetic archetypes {invalid!r}. Valid: {_VALID_SYNTHETIC_ARCHETYPES}"
+            )
+        if self.gmm_max_components < 1:
+            raise ValueError("SyntheticGenerationSpec.gmm_max_components must be >= 1.")
+        if self.alpha_cluster <= 0.0 or self.alpha_local <= 0.0:
+            raise ValueError("alpha_cluster and alpha_local must be positive.")
+        if self.global_margin < 0.0:
+            raise ValueError("SyntheticGenerationSpec.global_margin must be non-negative.")
+        if self.max_fit_samples < 10:
+            raise ValueError("SyntheticGenerationSpec.max_fit_samples must be >= 10.")
+        if self.max_samples is not None and self.max_samples < 10:
+            raise ValueError("SyntheticGenerationSpec.max_samples must be >= 10 when set.")
+
+
+@dataclass(frozen=True)
+class SyntheticDatasetArtifact:
+    """Metadata describing one generated synthetic dataset written to disk."""
+
+    dataset_name: str
+    archetype: str
+    output_path: str
+    n_samples: int
+    n_features: int
+    n_normal: int
+    n_outliers: int
+    generator_method: str
+    seed: int
+
+
+@dataclass(frozen=True)
+class RQ3UnitResult:
+    """Raw outcome of one (dataset, archetype, model, fold, seed) RQ3 execution unit."""
+
+    run_id: str
+    dataset_name: str
+    archetype: str
+    model_name: str
+    model_family: str
+    deterministic: bool
+    fold_index: int
+    seed: int
+    threshold: float | None = None
+    metrics: EvaluationMetrics | None = None
+    resources: UnitResourceMetrics | None = None
+    status: str = "OK"
+    error_message: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in ("OK", "FAILED"):
+            raise ValueError(f"RQ3UnitResult.status must be 'OK' or 'FAILED', got {self.status!r}.")
+        if self.fold_index < 1:
+            raise ValueError("RQ3UnitResult.fold_index must be >= 1.")
+        if self.archetype not in _VALID_SYNTHETIC_ARCHETYPES:
+            raise ValueError(
+                f"RQ3UnitResult.archetype must be one of {_VALID_SYNTHETIC_ARCHETYPES}, got {self.archetype!r}."
+            )
+
+
+@dataclass(frozen=True)
+class RQ3ArchetypeSummary:
+    """Aggregated metrics across datasets, folds, and seeds for a (model, archetype)."""
+
+    model_name: str
+    archetype: str
+    n_datasets: int
+    n_units: int
+    aucroc_mean: float | None
+    aucroc_std: float | None
+    aucpr_mean: float | None
+    aucpr_std: float | None
+    accuracy_mean: float
+    accuracy_std: float
+    mcc_mean: float
+    mcc_std: float
+    f1_mean: float
+    f1_std: float
+    precision_mean: float
+    precision_std: float
+    recall_mean: float
+    recall_std: float
+    time_train_mean: float
+    time_test_mean: float
+    time_total_mean: float
+
+
+@dataclass(frozen=True)
+class RQ3RunSummary:
+    """Final return object summarizing complete RQ3 execution."""
+
+    run_id: str
+    rq_id: str
+    preset_name: str | None
+    output_dir: str
+    archetypes: tuple[str, ...]
+    total_units: int
+    succeeded_units: int
+    failed_units: int
+    archetype_summaries: tuple[RQ3ArchetypeSummary, ...] = ()
+    statistical_reports: tuple[StatisticalTestReport, ...] = ()
+    artifact_paths: dict[str, str] = field(default_factory=dict)

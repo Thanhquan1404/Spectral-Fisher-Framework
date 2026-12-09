@@ -5,13 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 from sklearn.model_selection import train_test_split
 
 from src.domain.entities.experiment_results import LoadedDataset
 
 
 class AdbenchDataRepository:
-    """Loads ADBench .npz datasets (X, y) from configured adbench root directory."""
+    """Loads ADBench .npz (and legacy _X.csv/_y.csv) datasets from configured adbench root."""
 
     def __init__(self, data_root: str | Path = "adbench") -> None:
         self._data_root = Path(data_root)
@@ -24,7 +25,12 @@ class AdbenchDataRepository:
         folder = self._data_root / subdir
         if not folder.is_dir():
             return ()
-        return tuple(sorted(p.stem for p in folder.glob("*.npz")))
+        stems = {p.stem for p in folder.glob("*.npz")}
+        for p in folder.glob("*_X.csv"):
+            stem = p.name[:-6]
+            if (folder / f"{stem}_y.csv").is_file():
+                stems.add(stem)
+        return tuple(sorted(stems))
 
     def load_dataset(
         self,
@@ -34,23 +40,32 @@ class AdbenchDataRepository:
         max_samples: int | None = None,
         seed: int = 42,
     ) -> LoadedDataset:
-        dataset_path = self._data_root / subdir / f"{dataset_name}.npz"
-        if not dataset_path.exists():
-            raise FileNotFoundError(f"Dataset file not found: {dataset_path}")
+        folder = self._data_root / subdir
+        npz_path = folder / f"{dataset_name}.npz"
+        csv_x_path = folder / f"{dataset_name}_X.csv"
+        csv_y_path = folder / f"{dataset_name}_y.csv"
 
-        with np.load(dataset_path, allow_pickle=True) as data:
-            if "X" not in data or "y" not in data:
-                raise KeyError(
-                    f"Dataset {dataset_path} missing 'X' or 'y' arrays (found: {list(data.keys())})."
-                )
-            X = np.asarray(data["X"], dtype=np.float32)
-            y = np.asarray(data["y"], dtype=np.int32).ravel()
+        if npz_path.exists():
+            with np.load(npz_path, allow_pickle=True) as data:
+                if "X" not in data or "y" not in data:
+                    raise KeyError(
+                        f"Dataset {npz_path} missing 'X' or 'y' arrays (found: {list(data.keys())})."
+                    )
+                X = np.asarray(data["X"], dtype=np.float32)
+                y = np.asarray(data["y"], dtype=np.int32).ravel()
+        elif csv_x_path.exists() and csv_y_path.exists():
+            X = pd.read_csv(csv_x_path).to_numpy(dtype=np.float32)
+            y = pd.read_csv(csv_y_path).to_numpy(dtype=np.int32).ravel()
+        else:
+            raise FileNotFoundError(
+                f"Dataset file not found: {npz_path} (or legacy {csv_x_path} / {csv_y_path})"
+            )
 
         if X.ndim != 2:
             X = X.reshape(len(y), -1)
         if len(X) != len(y):
             raise ValueError(
-                f"Mismatched feature/label lengths in {dataset_path}: X={len(X)}, y={len(y)}."
+                f"Mismatched feature/label lengths in {folder / dataset_name}: X={len(X)}, y={len(y)}."
             )
 
         X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)

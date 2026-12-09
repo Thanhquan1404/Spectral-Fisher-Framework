@@ -8,10 +8,21 @@ metrics:
   - "pr_auc"
   - "f1"
 
+statistical_tests:
+  - "friedman"
+  - "nemenyi"
+  - "wilcoxon"
+
 options:
   archetypes:
     - "global"
     - "cluster"
     - "local"
     - "dependency"
+  archetype_subdirs:
+    global: "Synthetic_datasets/global_outliers_datasets"
+    cluster: "Synthetic_datasets/cluster_outliers_datasets"
+    local: "Synthetic_datasets/local_outliers_datasets"
+    dependency: "Synthetic_datasets/dependency_outliers_datasets"
   save_radar_plots: true
+  save_cd_diagrams: true

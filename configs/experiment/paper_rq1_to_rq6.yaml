@@ -57,6 +57,24 @@ runs:
       - "model/classical_baselines.yaml"
       - "model/deep_baselines.yaml"
 
+  rq3_selected_19:
+    scenario_config: "scenario/rq3_synthetic.yaml"
+    data_config: "adbench/classical_selected_19.yaml"
+    model_configs:
+      - "model/sff_od.yaml"
+      - "model/spectral_baselines.yaml"
+      - "model/classical_baselines.yaml"
+      - "model/deep_baselines.yaml"
+
+  rq3_all_47:
+    scenario_config: "scenario/rq3_synthetic.yaml"
+    data_config: "adbench/synthetic.yaml"
+    model_configs:
+      - "model/sff_od.yaml"
+      - "model/spectral_baselines.yaml"
+      - "model/classical_baselines.yaml"
+      - "model/deep_baselines.yaml"
+
   rq4_scalability:
     scenario_config: "scenario/rq4_scalability.yaml"
     data_config: "adbench/scalability_donors.yaml"
