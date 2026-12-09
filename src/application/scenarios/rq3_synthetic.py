@@ -716,25 +716,31 @@ class RQ3SyntheticUseCase:
         fail_fast: bool,
     ) -> list[RQ3UnitResult]:
         units: list[RQ3UnitResult] = []
-        n_samples, n_features = pending_items[0][0].X_train_normal.shape
+        max_allowed = max(1, bundle.hardware.max_batched_models)
         batch_size = int(model_spec.params.get("batch_size", bundle.hardware.max_deep_batch_size))
 
-        if self.governor is not None and hasattr(self.governor, "compute_dynamic_m"):
-            slice_size = self.governor.compute_dynamic_m(
-                n_samples=int(n_samples),
-                n_features=int(n_features),
-                base_m=bundle.hardware.max_batched_models,
-                model_name=model_spec.name,
-                batch_size=batch_size,
-            )
-        else:
-            slice_size = max(1, bundle.hardware.max_batched_models)
+        # Group by exact training sample count so all units in a slice share (n_samples, n_features).
+        size_groups: dict[int, list[tuple[_PreparedRQ3Fold, int]]] = {}
+        for pf, seed in pending_items:
+            size_groups.setdefault(int(pf.X_train_normal.shape[0]), []).append((pf, seed))
 
-        for start in range(0, len(pending_items), slice_size):
-            chunk = pending_items[start : start + slice_size]
-            specs: list[BatchedUnitSpec] = []
-            for pf, seed in chunk:
-                specs.append(
+        for n_samples, group_items in size_groups.items():
+            n_features = int(group_items[0][0].X_train_normal.shape[1])
+            if self.governor is not None and hasattr(self.governor, "compute_dynamic_m"):
+                slice_size = self.governor.compute_dynamic_m(
+                    n_samples=n_samples,
+                    n_features=n_features,
+                    base_m=min(max_allowed, len(group_items)),
+                    model_name=model_spec.name,
+                    batch_size=batch_size,
+                )
+            else:
+                slice_size = max_allowed
+            slice_size = max(1, min(slice_size, max_allowed, len(group_items)))
+
+            for start in range(0, len(group_items), slice_size):
+                chunk = group_items[start : start + slice_size]
+                specs: list[BatchedUnitSpec] = [
                     BatchedUnitSpec(
                         unit_id=f"{dataset_name}_{archetype}_{model_spec.name}_f{pf.fold.fold_index}_s{seed}",
                         model_name=model_spec.name,
@@ -743,92 +749,117 @@ class RQ3SyntheticUseCase:
                         X_test=pf.X_test,
                         params=dict(model_spec.params),
                     )
-                )
+                    for pf, seed in chunk
+                ]
 
-            if tracker is not None:
-                first_pf, first_seed = chunk[0]
-                tracker.begin_step(
-                    model_name=model_spec.name,
-                    model_index=model_idx,
-                    model_family=model_spec.family,
-                    fold_index=first_pf.fold.fold_index,
-                    fold_total=bundle.protocol.n_splits,
-                    seed=first_seed,
-                    seed_index=1,
-                    seed_total=len(seeds),
-                    sweep_label=sweep_label,
-                    phase="BATCHED_GPU",
-                )
-
-            if self.governor is not None and hasattr(self.governor, "gate_before_step"):
-                self.governor.gate_before_step(f"{dataset_name}:{model_spec.name}")
-
-            batch_results: list[BatchedUnitResult] = self.batched_runner.run_slice(specs)
-            for (pf, seed), br in zip(chunk, batch_results):
-                fold_idx = pf.fold.fold_index
-                if br.status != "OK" or br.train_scores is None or br.test_scores is None:
-                    unit = RQ3UnitResult(
-                        run_id=run_id,
-                        dataset_name=dataset_name,
-                        archetype=archetype,
-                        model_name=model_spec.name,
-                        model_family=model_spec.family,
-                        deterministic=model_spec.deterministic,
-                        fold_index=fold_idx,
-                        seed=seed,
-                        status="FAILED",
-                        error_message=br.error_message or "Batched GPU execution failed.",
-                    )
-                else:
-                    threshold = compute_quantile_threshold(
-                        br.train_scores, calibration_nu=bundle.protocol.calibration_nu
-                    )
-                    metrics = self.metric_evaluator.evaluate(
-                        pf.y_test,
-                        br.test_scores,
-                        threshold=threshold,
-                    )
-                    resources = UnitResourceMetrics(
-                        time_train=br.fit_time_sec,
-                        time_test=br.test_time_sec,
-                        time_total=br.fit_time_sec + br.test_time_sec,
-                        peak_memory_mb=br.peak_memory_mb,
-                        memory_delta_mb=0.0,
-                    )
-                    unit = RQ3UnitResult(
-                        run_id=run_id,
-                        dataset_name=dataset_name,
-                        archetype=archetype,
-                        model_name=model_spec.name,
-                        model_family=model_spec.family,
-                        deterministic=model_spec.deterministic,
-                        fold_index=fold_idx,
-                        seed=seed,
-                        threshold=threshold,
-                        metrics=metrics,
-                        resources=resources,
-                        status="OK",
-                    )
-
-                units.append(unit)
-                if self.checkpoint_store is not None:
-                    self.checkpoint_store.record_unit(unit)
                 if tracker is not None:
-                    s_idx = (seeds.index(seed) + 1) if seed in seeds else 1
+                    first_pf, first_seed = chunk[0]
                     tracker.begin_step(
                         model_name=model_spec.name,
                         model_index=model_idx,
                         model_family=model_spec.family,
-                        fold_index=fold_idx,
+                        fold_index=first_pf.fold.fold_index,
                         fold_total=bundle.protocol.n_splits,
-                        seed=seed,
-                        seed_index=s_idx,
+                        seed=first_seed,
+                        seed_index=1,
                         seed_total=len(seeds),
                         sweep_label=sweep_label,
-                        phase="BATCHED_GPU",
+                        phase=f"BATCH_M={len(specs)}",
                     )
-                    self._record_tracker_unit(tracker, unit)
-                if unit.status == "FAILED" and fail_fast:
-                    raise RuntimeError(unit.error_message or "Batched RQ3 unit failed.")
+
+                if self.governor is not None and hasattr(self.governor, "gate_before_step"):
+                    self.governor.gate_before_step(f"{dataset_name}:{model_spec.name}")
+
+                try:
+                    batch_results, el_sec, peak_mb, delta_mb = self.resource_tracker.measure_call(
+                        lambda: self.batched_runner.run_slice(specs)
+                    )
+                    unit_t = el_sec / max(1, len(specs))
+
+                    for (pf, seed), br in zip(chunk, batch_results):
+                        fold_idx = pf.fold.fold_index
+                        threshold = compute_quantile_threshold(
+                            br.train_scores, calibration_nu=bundle.protocol.calibration_nu
+                        )
+                        metrics = self.metric_evaluator.evaluate(
+                            pf.y_test,
+                            br.test_scores,
+                            threshold=threshold,
+                        )
+                        resources = UnitResourceMetrics(
+                            time_train=unit_t,
+                            time_test=0.0,
+                            time_total=unit_t,
+                            peak_memory_mb=peak_mb,
+                            memory_delta_mb=delta_mb,
+                        )
+                        unit = RQ3UnitResult(
+                            run_id=run_id,
+                            dataset_name=dataset_name,
+                            archetype=archetype,
+                            model_name=model_spec.name,
+                            model_family=model_spec.family,
+                            deterministic=model_spec.deterministic,
+                            fold_index=fold_idx,
+                            seed=seed,
+                            threshold=threshold,
+                            metrics=metrics,
+                            resources=resources,
+                            status="OK",
+                        )
+                        units.append(unit)
+                        if self.checkpoint_store is not None:
+                            self.checkpoint_store.record_unit(unit)
+                        if tracker is not None:
+                            s_idx = (seeds.index(seed) + 1) if seed in seeds else 1
+                            tracker.begin_step(
+                                model_name=model_spec.name,
+                                model_index=model_idx,
+                                model_family=model_spec.family,
+                                fold_index=fold_idx,
+                                fold_total=bundle.protocol.n_splits,
+                                seed=seed,
+                                seed_index=s_idx,
+                                seed_total=len(seeds),
+                                sweep_label=sweep_label,
+                                phase=f"BATCH_M={len(specs)}",
+                            )
+                            self._record_tracker_unit(tracker, unit)
+
+                except Exception:
+                    # Fall back to single-unit execution for this slice if batched execution fails.
+                    for pf, seed in chunk:
+                        fold_idx = pf.fold.fold_index
+                        if tracker is not None:
+                            s_idx = (seeds.index(seed) + 1) if seed in seeds else 1
+                            tracker.begin_step(
+                                model_name=model_spec.name,
+                                model_index=model_idx,
+                                model_family=model_spec.family,
+                                fold_index=fold_idx,
+                                fold_total=bundle.protocol.n_splits,
+                                seed=seed,
+                                seed_index=s_idx,
+                                seed_total=len(seeds),
+                                sweep_label=sweep_label,
+                                phase="FITTING_FALLBACK",
+                            )
+                        unit = self._execute_single_unit(
+                            bundle=bundle,
+                            run_id=run_id,
+                            dataset_name=dataset_name,
+                            archetype=archetype,
+                            model_spec=model_spec,
+                            prepared_fold=pf,
+                            seed=seed,
+                            tracker=tracker,
+                        )
+                        units.append(unit)
+                        if self.checkpoint_store is not None:
+                            self.checkpoint_store.record_unit(unit)
+                        if tracker is not None:
+                            self._record_tracker_unit(tracker, unit)
+                        if unit.status == "FAILED" and fail_fast:
+                            raise RuntimeError(unit.error_message or "RQ3 fallback unit failed.")
 
         return units

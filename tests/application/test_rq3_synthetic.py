@@ -252,3 +252,61 @@ def test_rq3_use_case_executes_and_resumes_cleanly(tmp_path: Path) -> None:
     summary_resumed = use_case_resume.execute(bundle, run_id="r1", render_figures=False)
     assert summary_resumed.total_units == 24
     assert summary_resumed.succeeded_units == 24
+
+
+def test_rq3_use_case_batched_gpu_deep_path(tmp_path: Path) -> None:
+    from src.domain.entities.model_runtime import BatchedUnitResult
+
+    class _FakeBatchedRunner:
+        def __init__(self) -> None:
+            self.slice_sizes: list[int] = []
+
+        def run_slice(self, specs):
+            self.slice_sizes.append(len(specs))
+            return [
+                BatchedUnitResult(
+                    unit_id=s.unit_id,
+                    model_name=s.model_name,
+                    seed=s.seed,
+                    train_scores=np.linspace(0.1, 1.0, len(s.X_train)),
+                    test_scores=np.linspace(0.2, 1.5, len(s.X_test)),
+                    threshold=0.9,
+                )
+                for s in specs
+            ]
+
+    bundle = ExperimentBundle(
+        preset_name="test_gpu",
+        hardware=HardwareProfile(name="nvidia_cuda_t4", device="cuda:0", max_batched_models=40),
+        protocol=ProtocolConfig(
+            n_splits=2,
+            stochastic_seeds=(42, 43),
+            preprocessing=PreprocessingConfig(scaler="StandardScaler"),
+        ),
+        paths=PathsConfig(outputs_experiments_dir=str(tmp_path)),
+        monitoring=MonitoringConfig(),
+        data_pool=DataPoolConfig(pool_name="synthetic", subdir="Synthetic_datasets", datasets=("ds1",)),
+        models={
+            "DRLAD": ModelSpec(
+                name="DRLAD", group="deep", family="deep", adapter="author_drlad", deterministic=False, device_policy="profile"
+            ),
+        },
+        scenario=ScenarioConfig(scenario_name="rq3_synthetic", rq_id="RQ3", options={"archetypes": ["global"]}),
+    )
+
+    runner = _FakeBatchedRunner()
+    use_case = RQ3SyntheticUseCase(
+        data_repository=_FakeRepo(),
+        cv_splitter=_FakeSplitter(),
+        preprocessor=_FakePreprocessor(),
+        model_factory=_FakeModelFactory(),
+        resource_tracker=_FakeResourceTracker(),
+        metric_evaluator=_FakeEvaluator(),
+        statistical_tester=_FakeStatTester(),
+        result_store=_FakeResultStore(),
+        batched_runner=runner,
+    )
+    summary = use_case.execute(bundle, run_id="r_gpu", render_figures=False)
+    assert summary.total_units == 4
+    assert summary.succeeded_units == 4
+    assert runner.slice_sizes == [4]
