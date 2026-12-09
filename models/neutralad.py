@@ -73,6 +73,10 @@ class _NeuTraLADNetwork(nn.Module):
             ).to(self.device)
             for _ in range(n_transforms)
         ])
+        self.register_buffer(
+            "mask_not_k",
+            (~torch.eye(self.n_transforms, dtype=torch.bool)).float(),
+        )
         self.to(self.device)
 
     def _compute_xk(self, X: torch.Tensor) -> torch.Tensor:
@@ -96,8 +100,7 @@ class _NeuTraLADNetwork(nn.Module):
         hx_xk = F.cosine_similarity(Z.unsqueeze(1), Zk, dim=2)
         exp_hx_xk = torch.exp(hx_xk / self.temperature)
 
-        mask_not_k = (~torch.eye(self.n_transforms, dtype=torch.bool, device=self.device)).float()
-        denominator = exp_hx_xk + (mask_not_k * exp_hij).sum(dim=2)
+        denominator = exp_hx_xk + (self.mask_not_k * exp_hij).sum(dim=2)
         scores_v = exp_hx_xk / (denominator + 1e-10)
         return (-torch.log(scores_v + 1e-10)).sum(dim=1)
 
@@ -138,25 +141,32 @@ class NeuTraLAD_Adapter(StandaloneDetectorBase):
 
     def fit(self, X_train: np.ndarray) -> "NeuTraLAD_Adapter":
         X_train = np.asarray(X_train, dtype=np.float32)
-        in_features = X_train.shape[1]
+        n_samples, in_features = X_train.shape
         self.resolved_device = self._get_device()
 
         self.net = _NeuTraLADNetwork(
             in_features=in_features,
             n_transforms=self.n_transforms,
             temperature=self.temperature,
-            device=self.resolved_device
+            device=self.resolved_device,
         )
 
-        dataset = _TorchDataset(X_train)
-        loader = DataLoader(dataset, batch_size=min(self.batch_size, len(dataset)), shuffle=True)
-        optimizer = optim.Adam(self.net.parameters(), lr=self.lr)
+        effective_bs = max(1, min(self.batch_size, n_samples))
+        use_fused = "cuda" in self.resolved_device and torch.cuda.is_available() and hasattr(optim.Adam, "fused")
+        opt_kwargs: dict[str, Any] = {"lr": self.lr}
+        if use_fused:
+            opt_kwargs["fused"] = True
+        optimizer = optim.Adam(self.net.parameters(), **opt_kwargs)
+
+        # Keep training dataset strictly in Host RAM and stream mini-batches to GPU.
+        X_cpu = torch.from_numpy(np.ascontiguousarray(X_train, dtype=np.float32))
 
         self.net.train()
         for _ in range(self.epochs):
-            for batch in loader:
-                batch = batch.to(self.resolved_device)
-                optimizer.zero_grad()
+            perm_cpu = torch.randperm(n_samples)
+            for i in range(0, n_samples, effective_bs):
+                batch = X_cpu[perm_cpu[i : i + effective_bs]].to(self.resolved_device, non_blocking=True)
+                optimizer.zero_grad(set_to_none=True)
                 loss = self.net.score(batch).mean()
                 loss.backward()
                 optimizer.step()
@@ -165,22 +175,33 @@ class NeuTraLAD_Adapter(StandaloneDetectorBase):
         self.threshold = float(np.quantile(train_scores, 1.0 - self.contamination))
         return self
 
+    def offload_to_cpu(self) -> None:
+        """Move PyTorch weights to Host RAM so cached models occupy 0 VRAM."""
+        if self.net is not None:
+            self.net.to("cpu")
+            self.net.device = "cpu"
+        self.resolved_device = "cpu"
+
+    def release_resources(self) -> None:
+        """Release PyTorch module references from GPU/RAM."""
+        self.net = None
+
     def decision_function(self, X: np.ndarray) -> np.ndarray:
         if self.net is None:
             raise RuntimeError("Model is not fitted. Call fit() first.")
         self.net.eval()
-        X = np.asarray(X, dtype=np.float32)
-        dataset = _TorchDataset(X)
-        loader = DataLoader(dataset, batch_size=256, shuffle=False)
+        X_arr = np.asarray(X, dtype=np.float32)
+        n_samples = len(X_arr)
+        eval_bs = 2048
 
         scores_list = []
         with torch.no_grad():
-            for batch in loader:
-                batch = batch.to(self.resolved_device)
+            for i in range(0, n_samples, eval_bs):
+                batch = torch.from_numpy(X_arr[i : i + eval_bs]).to(self.resolved_device)
                 score_tensor = self.net.score(batch)
                 scores_list.append(score_tensor.cpu().numpy())
 
-        return np.concatenate(scores_list, axis=0).ravel()
+        return np.concatenate(scores_list, axis=0).ravel() if scores_list else np.empty(0, dtype=np.float32)
 
     def predict(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         scores = self.decision_function(X)

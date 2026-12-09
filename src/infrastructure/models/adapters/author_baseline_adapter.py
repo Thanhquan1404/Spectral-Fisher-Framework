@@ -98,3 +98,21 @@ class AuthorBaselineModelAdapter:
 
     def get_params(self) -> dict[str, Any]:
         return dict(self._loaded.resolved_params)
+
+    def offload_to_cpu(self) -> None:
+        """Move underlying PyTorch modules to Host RAM to free GPU VRAM."""
+        if hasattr(self._raw, "offload_to_cpu"):
+            self._raw.offload_to_cpu()
+            return
+        for attr in ("net", "model", "network"):
+            mod = getattr(self._raw, attr, None)
+            if mod is not None and hasattr(mod, "to"):
+                mod.to("cpu")
+
+    def release_resources(self) -> None:
+        """Release underlying GPU/RAM model references after unit completion."""
+        if hasattr(self._raw, "release_resources"):
+            self._raw.release_resources()
+            return
+        self.offload_to_cpu()
+        self._raw = None

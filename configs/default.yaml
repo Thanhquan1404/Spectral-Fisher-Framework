@@ -2,7 +2,7 @@
 # Overrides flow in order: default.yaml -> data/model/scenario -> experiment preset -> runtime args.
 
 hardware:
-  # Supported values: "auto", "cpu_only", "apple_silicon_mps", "nvidia_cuda"
+  # Supported values: "auto", "cpu_only", "apple_silicon_mps", "nvidia_cuda", "nvidia_cuda_6gb"
   # Can also be overridden via environment variable SFF_HARDWARE_PROFILE.
   active_profile: "auto"
   # Spectral and classical detectors (SFF_OD, DVM_AD, KNFST, PyOD classicals) stay on CPU
@@ -39,6 +39,23 @@ hardware:
       pin_memory: true
       clear_cuda_cache_per_fold: true
       mps_fallback_to_cpu: false
+
+    nvidia_cuda_6gb:
+      device: "cuda:0"
+      num_workers: 2
+      vram_limit_gb: 5.2
+      amp_enabled: true
+      max_deep_batch_size: 128
+      pin_memory: true
+      clear_cuda_cache_per_fold: true
+      mps_fallback_to_cpu: false
+      max_hardware_usage_pct: 90.0
+      max_batched_models: 5
+      use_cuda_graphs: false
+      cpu_thread_cap_pct: 90.0
+      gpu_thermal_soft_limit_c: 83.0
+      gpu_thermal_hard_limit_c: 100.0
+      clear_cuda_cache_every_n_units: 10
 
 protocol:
   n_splits: 5

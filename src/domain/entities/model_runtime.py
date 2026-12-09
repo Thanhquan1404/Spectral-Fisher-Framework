@@ -79,3 +79,27 @@ class LoadedRawModel:
             raise ValueError(f"Unsupported LoadedRawModel.adapter_kind: {self.adapter_kind!r}")
         if self.raw_instance is None:
             raise ValueError("LoadedRawModel.raw_instance must not be None.")
+
+
+@dataclass
+class BatchedUnitSpec:
+    """Specification of a single unit within a batched execution slice."""
+
+    unit_id: str
+    model_name: str
+    seed: int
+    X_train: Any
+    X_test: Any
+    params: dict[str, Any]
+
+
+@dataclass
+class BatchedUnitResult:
+    """Output scores and threshold for a single unit within a batched slice."""
+
+    unit_id: str
+    model_name: str
+    seed: int
+    train_scores: Any
+    test_scores: Any
+    threshold: float

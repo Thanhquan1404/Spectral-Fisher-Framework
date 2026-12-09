@@ -35,6 +35,7 @@ from src.domain.ports.experiment_ports import (
 )
 from src.domain.ports.hardware_telemetry_ports import HardwareTelemetryPort
 from src.domain.ports.model_ports import ModelAdapterFactoryPort
+from src.shared_helpers.hardware_resolver import collect_hardware_declaration
 from src.shared_helpers.quantile_calibration import compute_quantile_threshold
 
 
@@ -62,6 +63,7 @@ class RQ1EffectivenessUseCase:
         result_store: ResultPersistencePort,
         reporting: ReportingPort | None = None,
         hardware_tracker: HardwareTelemetryPort | None = None,
+        governor: Any | None = None,
     ) -> None:
         self.data_repository = data_repository
         self.cv_splitter = cv_splitter
@@ -73,6 +75,7 @@ class RQ1EffectivenessUseCase:
         self.result_store = result_store
         self.reporting = reporting
         self.hardware_tracker = hardware_tracker
+        self.governor = governor
 
     def execute(
         self,
@@ -143,7 +146,7 @@ class RQ1EffectivenessUseCase:
             )
 
             if render_figures and self.reporting is not None:
-                figures_dir = str(Path(run_dir) / "statistic" / "figures")
+                figures_dir = Path(run_dir, "statistic", "figures").as_posix()
                 figure_paths = self.reporting.render_rq1_figures(
                     figures_dir=figures_dir,
                     total_summaries=total_summaries,
@@ -241,9 +244,10 @@ class RQ1EffectivenessUseCase:
             if tracker is not None:
                 tracker.update_hardware_telemetry(telemetry)
 
+        dataset_name_loaded = loaded.name
         if tracker is not None:
             tracker.begin_dataset(
-                dataset_name=loaded.name,
+                dataset_name=dataset_name_loaded,
                 dataset_index=dataset_index,
                 n_samples=loaded.n_samples,
                 n_features=loaded.n_features,
@@ -272,6 +276,10 @@ class RQ1EffectivenessUseCase:
                 )
             )
 
+        # Free raw loaded dataset and unscaled folds; keep only 5 unique prepared folds in Host RAM.
+        del loaded, folds
+        gc.collect()
+
         if tracker is not None:
             tracker.log(
                 "INFO",
@@ -281,7 +289,7 @@ class RQ1EffectivenessUseCase:
                     f"(fit strictly on train y==0 inliers) | Cores={effective_processors} ({policy_label})"
                 ),
                 {
-                    "dataset": loaded.name,
+                    "dataset": dataset_name_loaded,
                     "folds": len(prepared_folds),
                     "max_dropped_const": total_dropped,
                     "allocated_processors": effective_processors,
@@ -297,7 +305,7 @@ class RQ1EffectivenessUseCase:
                     unit = self._run_single_unit(
                         bundle=bundle,
                         run_id=run_id,
-                        dataset_name=loaded.name,
+                        dataset_name=dataset_name_loaded,
                         model_index=m_idx,
                         spec=spec,
                         prepared=prep,
@@ -312,8 +320,17 @@ class RQ1EffectivenessUseCase:
                         data_loading_mb=data_loading_mb,
                     )
                     results.append(unit)
-                # Garbage collect after fold execution
+                # Garbage collect after fold execution and clear CUDA VRAM cache
                 gc.collect()
+                if bundle.hardware.clear_cuda_cache_per_fold and "cuda" in bundle.hardware.device:
+                    try:
+                        import torch
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                    except Exception:
+                        pass
+        del prepared_folds
+        gc.collect()
         return results
 
     def _run_single_unit(
@@ -348,7 +365,13 @@ class RQ1EffectivenessUseCase:
                 phase="FITTING",
             )
 
+        detector = None
         try:
+            if self.governor is not None:
+                self.governor.gate_before_step(f"{dataset_name}:{spec.name}")
+            elif self.hardware_tracker is not None:
+                self.hardware_tracker.check_safety_tripwires()
+
             n_features = int(
                 prepared.X_train_normal.shape[1]
                 if hasattr(prepared.X_train_normal, "shape")
@@ -448,6 +471,12 @@ class RQ1EffectivenessUseCase:
                 status="FAILED",
                 error_message=str(exc),
             )
+        finally:
+            if detector is not None and hasattr(detector, "release_resources"):
+                try:
+                    detector.release_resources()
+                except Exception:
+                    pass
 
     def _record_dataset_level_failure(
         self,
@@ -503,6 +532,7 @@ class RQ1EffectivenessUseCase:
 
 
 def _build_setup_metadata(bundle: ExperimentBundle, *, run_id: str) -> dict[str, Any]:
+    hw_details, hw_declaration = collect_hardware_declaration(bundle.hardware)
     return {
         "run_id": run_id,
         "rq_id": bundle.scenario.rq_id,
@@ -517,5 +547,7 @@ def _build_setup_metadata(bundle: ExperimentBundle, *, run_id: str) -> dict[str,
         "calibration_nu": bundle.protocol.calibration_nu,
         "scaler": bundle.protocol.preprocessing.scaler,
         "hardware_profile": bundle.hardware.name,
+        "hardware_details": hw_details,
+        "hardware_declaration": hw_declaration,
         "models": list(bundle.models.keys()),
     }

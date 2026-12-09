@@ -60,6 +60,8 @@ class StructuredTerminalLogger:
         """Emit consolidated runtime setup summary so users never need to hunt config files."""
         amp_tag = "AMP=on" if setup.amp_enabled else "AMP=off"
         vram_tag = f", VRAM<={setup.vram_limit_gb}GB" if setup.vram_limit_gb else ""
+        gpu_name = setup.hardware_details.get("gpu_name")
+        gpu_label = f" | gpu={gpu_name}" if gpu_name else ""
         cap_tag = f" (max_samples={setup.max_samples})" if setup.max_samples else ""
         highlights = "; ".join(setup.scenario_highlights) if setup.scenario_highlights else "standard"
         model_desc = ", ".join(
@@ -75,7 +77,7 @@ class StructuredTerminalLogger:
                 f"nu={setup.calibration_nu} | Seeds={list(setup.stochastic_seeds)}"
             ),
             (
-                f"Hardware  : {setup.hardware_profile_name} (deep={setup.hardware_device}, "
+                f"Hardware  : {setup.hardware_profile_name} (deep={setup.hardware_device}{gpu_label}, "
                 f"batch<={setup.max_deep_batch_size}, {amp_tag}{vram_tag})"
             ),
             f"Models    : {model_desc}",

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from src.domain.entities.experiment_config import ExperimentBundle, HPOBundle, ModelSpec
+from src.shared_helpers.hardware_resolver import collect_hardware_declaration
 from src.domain.entities.observability import (
     CANONICAL_DASHBOARD_METRICS,
     LOWER_IS_BETTER_METRICS,
@@ -74,6 +75,7 @@ def build_setup_summary_from_experiment(
     active_datasets = bundle.data_pool.active_datasets()
     model_names = tuple(bundle.models.keys())
     model_devices = {name: resolve_model_device(spec, bundle) for name, spec in bundle.models.items()}
+    hw_details, hw_declaration = collect_hardware_declaration(bundle.hardware)
     return ExperimentSetupSummary(
         run_id=run_id,
         mode="BENCHMARK",
@@ -99,6 +101,8 @@ def build_setup_summary_from_experiment(
         scaler=bundle.protocol.preprocessing.scaler,
         output_dir=bundle.paths.outputs_experiments_dir,
         log_path=log_path,
+        hardware_details=hw_details,
+        hardware_declaration=hw_declaration,
     )
 
 
@@ -111,6 +115,7 @@ def build_setup_summary_from_hpo(
     log_path: str = "",
 ) -> ExperimentSetupSummary:
     """Project an isolated HPOBundle into ExperimentSetupSummary."""
+    hw_details, hw_declaration = collect_hardware_declaration(hpo.hardware)
     return ExperimentSetupSummary(
         run_id=run_id,
         mode="HPO_ISOLATED",
@@ -141,6 +146,8 @@ def build_setup_summary_from_hpo(
         scaler="StandardScaler",
         output_dir=hpo.output_dir,
         log_path=log_path,
+        hardware_details=hw_details,
+        hardware_declaration=hw_declaration,
     )
 
 

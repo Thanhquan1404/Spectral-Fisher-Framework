@@ -41,5 +41,6 @@ Flags:
 
 - **Spectral & Classical Models** (`SFF_OD`, `DVM_AD`, `KNFST`, `PCA`, `OCSVM`, `KNN`, `IForest`, `LOF`, `ECOD`, `COPOD`) always run on **CPU**.
 - **Deep Learning Baselines** (`DRLAD`, `NeuTraL_AD`, `DeepSVDD`, `AutoEncoder`, `LUNAR`, `DIF`) bind to the active hardware profile resolved automatically from your environment (`cpu_only`, `apple_silicon_mps`, or `nvidia_cuda`).
-- For **NVIDIA CUDA GPUs with limited VRAM** (default budget `8.0 GB` in `configs/default.yaml`), automatic mixed precision (`amp_enabled: true`), capped deep batch sizes (`max_deep_batch_size: 256`), and `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` help prevent out-of-memory errors.
+- For **NVIDIA CUDA GPUs with limited VRAM** (default budget `8.0 GB` in `configs/default.yaml`, or `5.2 GB` via the `nvidia_cuda_6gb` profile), automatic mixed precision (`amp_enabled: true`), capped deep batch sizes (`max_deep_batch_size: 128` or `256`), per-fold cache eviction, and `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` prevent out-of-memory errors and memory fragmentation.
+- Windows benchmark runs can be executed directly using `.venv\Scripts\python.exe scripts\run_rq1.py` or `scripts\run_rq2.py`.
 - For **Apple Silicon MPS**, export `PYTORCH_ENABLE_MPS_FALLBACK=1` if a PyTorch layer operator requires CPU fallback.

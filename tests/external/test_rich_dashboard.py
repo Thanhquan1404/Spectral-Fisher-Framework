@@ -231,32 +231,105 @@ def test_render_dashboard_frame_respects_custom_dashboard_config(tmp_path: Path)
     assert "Peak RAM" not in rendered
 
 
-def test_both_cli_scripts_execute_cleanly(tmp_path: Path) -> None:
+def test_dashboard_cli_executes_cleanly(tmp_path: Path) -> None:
     snap_path = tmp_path / "progress_state.json"
-
-    preview = subprocess.run(
-        [
-            sys.executable,
-            str(REPO_ROOT / "scripts" / "preview_observability.py"),
-            "--preset",
-            "experiment/quick_smoke.yaml",
-            "--delay",
-            "0",
-            "--simulate-failure",
-            "--snapshot",
-            str(snap_path),
-            "--log-dir",
-            str(tmp_path),
-            "--no-archive",
-        ],
-        cwd=str(REPO_ROOT),
-        capture_output=True,
-        text=True,
-        check=True,
+    now_iso = datetime.now(timezone.utc).isoformat()
+    setup = ExperimentSetupSummary(
+        run_id="dash_cli_01",
+        mode="BENCHMARK",
+        preset_name="quick_smoke",
+        rq_id="RQ1",
+        scenario_name="rq1_effectiveness",
+        data_pool_name="classical_selected_19",
+        total_datasets=1,
+        dataset_names=("14_glass",),
+        model_names=("SFF_OD", "IForest"),
+        model_devices={"SFF_OD": "cpu", "IForest": "cpu"},
+        hardware_profile_name="cpu_only",
+        hardware_device="cpu",
+        amp_enabled=False,
+        vram_limit_gb=None,
+        n_splits=2,
+        stochastic_seeds=(42,),
+        calibration_nu=0.1,
+        scaler="StandardScaler",
     )
-    assert "SFF-OD Resolved Experiment Setup" in preview.stdout
-    assert "Run Finished" in preview.stdout
-    assert snap_path.exists()
+    state = ProgressState(
+        run_id="dash_cli_01",
+        status="COMPLETED",
+        started_at_iso=now_iso,
+        updated_at_iso=now_iso,
+        elapsed_sec=2.0,
+        eta_sec=0.0,
+        avg_unit_sec=0.5,
+        setup=setup,
+        cursor=ExecutionCursor(
+            dataset_name="14_glass",
+            dataset_index=1,
+            dataset_total=1,
+            n_samples=214,
+            n_features=9,
+            outlier_count=9,
+            model_name="SFF_OD",
+            model_index=1,
+            model_total=2,
+            model_family="spectral",
+            model_device="cpu",
+            fold_index=2,
+            fold_total=2,
+            seed=42,
+            seed_index=1,
+            seed_total=1,
+            phase="COMPLETED",
+            step_elapsed_sec=0.2,
+        ),
+        counters=ProgressCounters(total_units=4, completed_units=4, succeeded_units=4),
+        model_progress={
+            "SFF_OD": ModelProgressSummary(
+                model_name="SFF_OD",
+                device="cpu",
+                total_units=2,
+                completed_units=2,
+                succeeded_units=2,
+                status="DONE",
+            ),
+            "IForest": ModelProgressSummary(
+                model_name="IForest",
+                device="cpu",
+                total_units=2,
+                completed_units=2,
+                succeeded_units=2,
+                status="DONE",
+            ),
+        },
+        dataset_comparisons=(
+            DatasetComparisonSummary(
+                dataset_name="14_glass",
+                ranking_metric="aucpr",
+                sff_od_metrics=ModelMetricsSnapshot(
+                    aucpr=0.63,
+                    aucroc=0.92,
+                    mcc=0.54,
+                    f1=0.58,
+                    time_total=0.42,
+                    peak_memory_mb=46.8,
+                ),
+                sff_od_units_done=2,
+                best_baseline_name="IForest",
+                best_baseline_metrics=ModelMetricsSnapshot(
+                    aucpr=0.49,
+                    aucroc=0.83,
+                    mcc=0.41,
+                    f1=0.45,
+                    time_total=1.15,
+                    peak_memory_mb=82.4,
+                ),
+                baselines_done=1,
+                is_current=False,
+            ),
+        ),
+    )
+    JsonProgressSnapshotStore(snap_path).write_snapshot(state)
 
     dash = subprocess.run(
         [

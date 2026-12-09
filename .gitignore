@@ -80,6 +80,7 @@ node_modules
 templates
 reports
 
+combined
 outputs
 .DS_Store
 zip-unignored.sh
@@ -476,3 +477,6 @@ evolution-output/version2_combined/statistic/figures/models_score_comparison.png
 evolution-output/version2_combined/statistic/figures/rq1_score_aucpr.png
 evolution-output/version2_combined/statistic/figures/rq1_score_aucroc.png
 evolution-output/version2_combined/statistic/figures/rq1_score_f1.png
+rq2_full/RQ2/20261130_081019/checkpoints/irrelevant_features_units.jsonl
+
+rq2_full 

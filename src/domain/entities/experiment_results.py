@@ -246,3 +246,93 @@ class RQ1RunSummary:
     dataset_summaries: tuple[DatasetModelSummary, ...] = ()
     statistical_reports: tuple[StatisticalTestReport, ...] = ()
     artifact_paths: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RQ2UnitResult:
+    """Raw outcome of one (dataset, model, stressor, noise_level, fold, seed) execution unit."""
+
+    run_id: str
+    dataset_name: str
+    model_name: str
+    model_family: str
+    deterministic: bool
+    stressor: str
+    noise_level: float
+    fold_index: int
+    seed: int
+    threshold: float | None = None
+    metrics: EvaluationMetrics | None = None
+    resources: UnitResourceMetrics | None = None
+    status: str = "OK"
+    error_message: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in ("OK", "FAILED"):
+            raise ValueError(f"RQ2UnitResult.status must be 'OK' or 'FAILED', got {self.status!r}.")
+        if self.fold_index < 1:
+            raise ValueError("RQ2UnitResult.fold_index must be >= 1.")
+        if not self.stressor:
+            raise ValueError("RQ2UnitResult.stressor must be non-empty.")
+        if self.noise_level < 0:
+            raise ValueError("RQ2UnitResult.noise_level must be non-negative.")
+
+
+@dataclass(frozen=True)
+class RQ2NoiseLevelSummary:
+    """Aggregated metrics across datasets, folds, and seeds for a (model, stressor, noise_level)."""
+
+    model_name: str
+    stressor: str
+    noise_level: float
+    n_datasets: int
+    n_units: int
+    aucroc_mean: float | None
+    aucroc_std: float | None
+    aucpr_mean: float | None
+    aucpr_std: float | None
+    accuracy_mean: float
+    accuracy_std: float
+    mcc_mean: float
+    mcc_std: float
+    f1_mean: float
+    f1_std: float
+    precision_mean: float
+    precision_std: float
+    recall_mean: float
+    recall_std: float
+    time_train_mean: float
+    time_test_mean: float
+    time_total_mean: float
+
+
+@dataclass(frozen=True)
+class RQ2DegradationSummary:
+    """Performance degradation metrics relative to clean baseline (noise=0.0 / factor=1)."""
+
+    model_name: str
+    stressor: str
+    noise_level: float
+    delta_aucroc: float | None
+    delta_aucpr: float | None
+    delta_f1: float | None
+    retention_rate_aucroc: float | None
+    retention_rate_aucpr: float | None
+
+
+@dataclass(frozen=True)
+class RQ2RunSummary:
+    """Final return object summarizing complete RQ2 execution."""
+
+    run_id: str
+    rq_id: str
+    preset_name: str | None
+    output_dir: str
+    stressors: tuple[str, ...]
+    total_units: int
+    succeeded_units: int
+    failed_units: int
+    noise_summaries: tuple[RQ2NoiseLevelSummary, ...] = ()
+    degradation_summaries: tuple[RQ2DegradationSummary, ...] = ()
+    statistical_reports: tuple[StatisticalTestReport, ...] = ()
+    artifact_paths: dict[str, str] = field(default_factory=dict)

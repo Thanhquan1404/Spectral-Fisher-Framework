@@ -13,6 +13,9 @@ from src.domain.entities.experiment_results import (
     ModelKFoldSummary,
     ModelSeedSummary,
     RQ1UnitResult,
+    RQ2DegradationSummary,
+    RQ2NoiseLevelSummary,
+    RQ2UnitResult,
     StatisticalTestReport,
 )
 
@@ -67,6 +70,49 @@ class PreprocessorPort(Protocol):
         drop_constant: bool = True,
     ) -> tuple[Any, Any, int]:
         """Fit variance filter and scaler strictly on X_train; return (X_train_out, X_test_out, n_dropped)."""
+
+
+@runtime_checkable
+class NoiseInjectorPort(Protocol):
+    """Port for RQ2 data stressors: irrelevant features, anomaly duplication, and label contamination."""
+
+    def inject_irrelevant_features(
+        self,
+        X_train: Any,
+        X_test: Any,
+        *,
+        noise_ratio: float,
+        seed: int = 42,
+    ) -> tuple[Any, Any, int]:
+        """Append floor(rho / (1 - rho) * d) uniform noise features fitted strictly on X_train.
+
+        Returns (X_train_noisy, X_test_noisy, n_added_dims).
+        """
+
+    def inject_duplicated_anomalies(
+        self,
+        X_test: Any,
+        y_test: Any,
+        *,
+        duplicate_factor: int,
+    ) -> tuple[Any, Any]:
+        """Replicate test anomaly instances (y_test == 1) duplicate_factor times total.
+
+        Returns (X_test_dup, y_test_dup).
+        """
+
+    def inject_label_contamination(
+        self,
+        X_train: Any,
+        y_train: Any,
+        *,
+        contamination_ratio: float,
+        seed: int = 42,
+    ) -> tuple[Any, Any]:
+        """Contaminate training fold by flipping a fraction of anomalies to nominal (and nominals to anomaly).
+
+        Returns (X_train, y_train_flipped).
+        """
 
 
 @runtime_checkable
@@ -129,10 +175,23 @@ class ResultPersistencePort(Protocol):
     ) -> dict[str, str]:
         """Persist folds/*_rq1_experiment.csv and statistic/* tables; return saved file paths."""
 
+    def save_rq2_results(
+        self,
+        *,
+        run_dir: str,
+        stressor_name: str,
+        setup_metadata: dict[str, Any],
+        unit_results: Sequence[RQ2UnitResult],
+        noise_summaries: Sequence[RQ2NoiseLevelSummary],
+        degradation_summaries: Sequence[RQ2DegradationSummary],
+        statistical_reports: Sequence[StatisticalTestReport],
+    ) -> dict[str, str]:
+        """Persist RQ2 folds and statistic tables for a stressor; return saved file paths."""
+
 
 @runtime_checkable
 class ReportingPort(Protocol):
-    """Port generating RQ1 statistical visualization figures under statistic/figures/."""
+    """Port generating RQ1 and RQ2 statistical visualization figures under statistic/figures/."""
 
     def render_rq1_figures(
         self,
@@ -142,3 +201,13 @@ class ReportingPort(Protocol):
         statistical_reports: Sequence[StatisticalTestReport],
     ) -> dict[str, str]:
         """Render CD diagrams and comparison distributions; return saved figure paths."""
+
+    def render_rq2_figures(
+        self,
+        *,
+        figures_dir: str,
+        stressor_name: str,
+        noise_summaries: Sequence[RQ2NoiseLevelSummary],
+        statistical_reports: Sequence[StatisticalTestReport],
+    ) -> dict[str, str]:
+        """Render RQ2 degradation curves and high-stress CD diagrams; return saved figure paths."""

@@ -18,7 +18,7 @@ _VALID_RUN_STATUSES: tuple[str, ...] = (
 )
 _VALID_MODEL_STATUSES: tuple[str, ...] = ("PENDING", "RUNNING", "DONE", "HAS_FAILURES")
 _VALID_THERMAL_STATUSES: tuple[str, ...] = ("NORMAL", "WARM", "CRITICAL")
-_VALID_POLICY_LABELS: tuple[str, ...] = ("STANDARD_MAX_3", "CRITICAL_MAX_2")
+_VALID_POLICY_LABELS: tuple[str, ...] = ("STANDARD_MAX_3", "CRITICAL_MAX_2", "GPU_GOVERNED_90")
 
 CANONICAL_DASHBOARD_METRICS: tuple[str, ...] = (
     "aucpr",
@@ -73,6 +73,8 @@ class ExperimentSetupSummary:
     scaler: str = "StandardScaler"
     output_dir: str = "outputs/experiments"
     log_path: str = ""
+    hardware_details: dict[str, Any] = field(default_factory=dict)
+    hardware_declaration: str = ""
 
 
 @dataclass(frozen=True)
@@ -287,9 +289,24 @@ class HardwareTelemetry:
     data_loading_rss_mb: float = 0.0
     model_runtime_rss_mb: float = 0.0
 
+    # GPU telemetry fields (NVIDIA CUDA GTX 1660 / 6GB governor)
+    gpu_temperature_c: float | None = None
+    gpu_utilization_pct: float | None = None
+    vram_total_mb: float | None = None
+    vram_used_mb: float | None = None
+    vram_system_pct: float | None = None
+    vram_hard_cap_mb: float | None = None
+    vram_headroom_mb: float | None = None
+    gpu_thermal_status: str = "NORMAL"
+    active_batched_models: int = 1
+    cuda_graphs_active: bool = False
+    governor_action: str = "STEADY"
+
     def __post_init__(self) -> None:
         if self.thermal_status not in _VALID_THERMAL_STATUSES:
             raise ValueError(f"Unsupported HardwareTelemetry.thermal_status: {self.thermal_status!r}")
+        if self.gpu_thermal_status not in _VALID_THERMAL_STATUSES:
+            raise ValueError(f"Unsupported HardwareTelemetry.gpu_thermal_status: {self.gpu_thermal_status!r}")
         if self.policy_label not in _VALID_POLICY_LABELS:
             raise ValueError(f"Unsupported HardwareTelemetry.policy_label: {self.policy_label!r}")
         if self.allocated_processors < 1:

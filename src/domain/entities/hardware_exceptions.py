@@ -16,3 +16,7 @@ class MemoryPressureExceededException(HardwareSafetyException):
 
 class ThermalThresholdExceededException(HardwareSafetyException):
     """Raised when CPU temperature reaches or exceeds the safety threshold (>= 90°C)."""
+
+
+class GpuPressureExceededException(HardwareSafetyException):
+    """Raised when GPU VRAM or GPU temperature exceeds the safety threshold (>= 90%)."""

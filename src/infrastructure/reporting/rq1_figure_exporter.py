@@ -306,4 +306,14 @@ class MatplotlibRQ1FigureExporter:
             plt.close(fig)
             written[spec.suffix] = out
             print(f"Saved: {out}")
+
+    def render_rq2_figures(
+        self,
+        *,
+        figures_dir: str,
+        stressor_name: str,
+        noise_summaries: Sequence[Any],
+        statistical_reports: Sequence[Any],
+    ) -> dict[str, str]:
+        return {}
         

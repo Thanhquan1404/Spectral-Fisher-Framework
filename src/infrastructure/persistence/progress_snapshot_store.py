@@ -23,16 +23,16 @@ from src.domain.entities.observability import (
 
 import time
 
-def safe_replace(src_path: Path, dst_path: Path):
-    max_retries = 10
+def safe_replace(src_path: Path, dst_path: Path) -> None:
+    max_retries = 20
     for attempt in range(max_retries):
         try:
             os.replace(src_path, dst_path)
             return
         except PermissionError:
             if attempt == max_retries - 1:
-                raise  # Re-raise the last error if all retries fail
-            time.sleep(0.1)  # Wait 100ms before retrying
+                return  # Gracefully drop this frame on Windows file lock contention
+            time.sleep(0.05 * (attempt + 1))
 
 
 def _atomic_write_json(target_path: Path, payload: Mapping[str, Any]) -> None:
@@ -50,10 +50,15 @@ def _atomic_write_json(target_path: Path, payload: Mapping[str, Any]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         safe_replace(tmp_path, target_path)
+    except PermissionError:
+        pass  # On Windows, never abort experiment due to dashboard lock contention
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
         raise
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 def _state_to_dict(state: ProgressState) -> dict[str, Any]:
@@ -121,6 +126,8 @@ def _dict_to_state(raw: Mapping[str, Any]) -> ProgressState:
         scaler=str(setup_raw.get("scaler", "StandardScaler")),
         output_dir=str(setup_raw.get("output_dir", "outputs/experiments")),
         log_path=str(setup_raw.get("log_path", "")),
+        hardware_details=dict(setup_raw.get("hardware_details", {})),
+        hardware_declaration=str(setup_raw.get("hardware_declaration", "")),
     )
 
     cursor_raw = raw.get("cursor", {})
@@ -194,6 +201,45 @@ def _dict_to_state(raw: Mapping[str, Any]) -> ProgressState:
             is_memory_critical=bool(hw_raw.get("is_memory_critical", False)),
             data_loading_rss_mb=float(hw_raw.get("data_loading_rss_mb", 0.0)),
             model_runtime_rss_mb=float(hw_raw.get("model_runtime_rss_mb", 0.0)),
+            gpu_temperature_c=(
+                float(hw_raw["gpu_temperature_c"])
+                if hw_raw.get("gpu_temperature_c") is not None
+                else None
+            ),
+            gpu_utilization_pct=(
+                float(hw_raw["gpu_utilization_pct"])
+                if hw_raw.get("gpu_utilization_pct") is not None
+                else None
+            ),
+            vram_total_mb=(
+                float(hw_raw["vram_total_mb"])
+                if hw_raw.get("vram_total_mb") is not None
+                else None
+            ),
+            vram_used_mb=(
+                float(hw_raw["vram_used_mb"])
+                if hw_raw.get("vram_used_mb") is not None
+                else None
+            ),
+            vram_system_pct=(
+                float(hw_raw["vram_system_pct"])
+                if hw_raw.get("vram_system_pct") is not None
+                else None
+            ),
+            vram_hard_cap_mb=(
+                float(hw_raw["vram_hard_cap_mb"])
+                if hw_raw.get("vram_hard_cap_mb") is not None
+                else None
+            ),
+            vram_headroom_mb=(
+                float(hw_raw["vram_headroom_mb"])
+                if hw_raw.get("vram_headroom_mb") is not None
+                else None
+            ),
+            gpu_thermal_status=str(hw_raw.get("gpu_thermal_status", "NORMAL")),
+            active_batched_models=int(hw_raw.get("active_batched_models", 1)),
+            cuda_graphs_active=bool(hw_raw.get("cuda_graphs_active", False)),
+            governor_action=str(hw_raw.get("governor_action", "STEADY")),
         )
         if isinstance(hw_raw, Mapping)
         else HardwareTelemetry()

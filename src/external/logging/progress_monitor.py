@@ -40,7 +40,9 @@ class TwoChannelProgressMonitor:
         """Persist final snapshot, optionally archive run copy, and close logger."""
         self.snapshot_store.write_snapshot(final_state)
         if self.archive_on_finish and final_state.setup.output_dir:
-            dest_dir = Path(final_state.setup.output_dir) / final_state.run_id
+            dest_dir = Path(final_state.setup.output_dir)
+            if dest_dir.name != final_state.run_id:
+                dest_dir = dest_dir / final_state.run_id
             self.snapshot_store.archive_snapshot(final_state, str(dest_dir))
         self.logger.write_finish_banner(final_state)
         self.logger.close()

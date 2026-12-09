@@ -113,6 +113,7 @@ def _render_waiting_panel(view: DashboardSnapshotView, theme: DashboardThemeConf
     header_key = theme.accents.get("header_key", "bold turquoise2")
 
     hw_line = ""
+    gpu_line = ""
     if getattr(view, "live_hardware", None) is not None and view.live_hardware is not None:
         hw = view.live_hardware
         temp_str = f"{hw.cpu_temperature_c:.1f}°C" if hw.cpu_temperature_c is not None else "N/A"
@@ -126,6 +127,16 @@ def _render_waiting_panel(view: DashboardSnapshotView, theme: DashboardThemeConf
             f"| CPU Thermal: [{t_color}]{temp_str} [{hw.thermal_status}][/{t_color}] "
             f"| CPU Load: {hw.cpu_percent:.1f}%\n"
         )
+        if hw.vram_total_mb is not None:
+            v_pct = hw.vram_system_pct or 0.0
+            v_color = "bold orange_red1" if v_pct >= 88.0 else ("bold gold1" if v_pct >= 75.0 else "bold spring_green3")
+            g_temp_str = f"{hw.gpu_temperature_c:.1f}°C" if hw.gpu_temperature_c is not None else "N/A"
+            gpu_line = (
+                f"GPU Preservation: VRAM [{v_color}]{hw.vram_used_mb:.0f}/{hw.vram_total_mb:.0f} MB ({v_pct:.1f}%)[/{v_color}] "
+                f"(90% Cap: {hw.vram_hard_cap_mb:.0f} MB | Headroom: {hw.vram_headroom_mb:.0f} MB) "
+                f"| GPU Temp: {g_temp_str} [{hw.gpu_thermal_status}] "
+                f"| Load: {hw.gpu_utilization_pct or 0.0:.0f}%\n"
+            )
 
     body = Text.assemble(
         ("Status: ", "bold white"),
@@ -133,6 +144,7 @@ def _render_waiting_panel(view: DashboardSnapshotView, theme: DashboardThemeConf
         ("Watching snapshot: ", "dim"),
         (f"{view.snapshot_location}\n", "bright_cyan"),
         (hw_line, "white") if hw_line else ("", ""),
+        (gpu_line, "white") if gpu_line else ("", ""),
         (
             "Start an experiment or preview script in Terminal 1; "
             "this dashboard refreshes automatically.",
@@ -490,7 +502,11 @@ def _render_hardware_telemetry_panel(state: ProgressState, theme: DashboardTheme
     grid.add_column(style=f"bold {border_style}", width=15, no_wrap=True)
     grid.add_column(ratio=1)
 
-    policy_color = "turquoise2" if hw.policy_label == "CRITICAL_MAX_2" else "spring_green3"
+    policy_color = (
+        "turquoise2"
+        if hw.policy_label in ("CRITICAL_MAX_2", "GPU_GOVERNED_90")
+        else "spring_green3"
+    )
     proc_txt = (
         f"[bold spring_green3]{hw.allocated_processors} Cores Active[/bold spring_green3]  "
         f"[dim]|[/dim] Policy: [{policy_color}]{hw.policy_label}[/{policy_color}] (Cap: {hw.max_allowed_processors} Cores)  "
@@ -550,6 +566,60 @@ def _render_hardware_telemetry_panel(state: ProgressState, theme: DashboardTheme
     ram_row.add_column(ratio=1)
     ram_row.add_row(ram_bar, ram_detail)
     grid.add_row("System RAM", ram_row)
+
+    # GPU Preservation & Live Telemetry Panel Row (GTX 1660 / CUDA 90% Ceiling)
+    if hw.vram_total_mb is not None:
+        vram_pct = hw.vram_system_pct or 0.0
+        vram_style = (
+            "bold orange_red1"
+            if vram_pct >= 88.0
+            else ("bold gold1" if vram_pct >= 75.0 else "bold spring_green3")
+        )
+        vram_bar = ProgressBar(
+            total=100.0,
+            completed=vram_pct,
+            complete_style=vram_style,
+            finished_style=vram_style,
+            width=26,
+        )
+        act_style = "bold orange_red1" if "THROTTLE" in hw.governor_action else "bold spring_green3"
+        vram_detail = (
+            f"[{vram_style}]{hw.vram_used_mb:.0f} MB / {hw.vram_total_mb:.0f} MB ({vram_pct:.1f}%)[/{vram_style}]  "
+            f"[dim]|[/dim] 90% Hard Cap: [turquoise2]{hw.vram_hard_cap_mb or 0.0:.0f} MB[/turquoise2]  "
+            f"[dim]|[/dim] Headroom: [{vram_style}]{hw.vram_headroom_mb or 0.0:.0f} MB[/{vram_style}]  "
+            f"[dim]|[/dim] Action: [{act_style}]{hw.governor_action}[/{act_style}]"
+        )
+        vram_row = Table.grid(expand=True, padding=(0, 1))
+        vram_row.add_column(width=28)
+        vram_row.add_column(ratio=1)
+        vram_row.add_row(vram_bar, vram_detail)
+        grid.add_row("GPU VRAM (90%)", vram_row)
+
+        g_temp_val = hw.gpu_temperature_c
+        g_temp_txt = f"{g_temp_val:.1f}°C" if g_temp_val is not None else "N/A"
+        if hw.gpu_thermal_status == "CRITICAL":
+            g_badge = "[bold orange_red1]CRITICAL (>=90°C)[/bold orange_red1]"
+            g_color = "bold orange_red1"
+        elif hw.gpu_thermal_status == "WARM":
+            g_badge = "[bold gold1]WARM (>=83°C)[/bold gold1]"
+            g_color = "bold gold1"
+        else:
+            g_badge = "[bold spring_green3]NORMAL (<83°C)[/bold spring_green3]"
+            g_color = "bold spring_green3"
+
+        g_margin = f" (Margin: +{83.0 - g_temp_val:.1f}°C to soft limit)" if g_temp_val is not None else ""
+        cg_badge = (
+            "[bold spring_green3]ACTIVE (Replayed)[/bold spring_green3]"
+            if hw.cuda_graphs_active
+            else "[dim]OFF (Eager)[/dim]"
+        )
+        gpu_exec_txt = (
+            f"Temp: [{g_color}]{g_temp_txt}[/{g_color}] [{g_badge}]{g_margin}  "
+            f"[dim]|[/dim] GPU Load: [white]{hw.gpu_utilization_pct or 0.0:.0f}%[/white]  "
+            f"[dim]|[/dim] Batched Models: [bold bright_cyan]M={hw.active_batched_models}[/bold bright_cyan]  "
+            f"[dim]|[/dim] CUDAGraph: {cg_badge}"
+        )
+        grid.add_row("GPU Preserved", gpu_exec_txt)
 
     return Panel(
         grid,

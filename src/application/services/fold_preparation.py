@@ -13,6 +13,9 @@ from src.domain.entities.experiment_results import (
     ModelKFoldSummary,
     ModelSeedSummary,
     RQ1UnitResult,
+    RQ2DegradationSummary,
+    RQ2NoiseLevelSummary,
+    RQ2UnitResult,
 )
 
 _METRIC_NAME_ALIASES: dict[str, str] = {
@@ -249,3 +252,132 @@ def aggregate_total_summaries(unit_results: Sequence[RQ1UnitResult]) -> tuple[Da
             )
         )
     return tuple(summaries)
+
+
+def compute_rq2_model_unit_totals(
+    models: Mapping[str, ModelSpec],
+    n_datasets: int,
+    protocol: ProtocolConfig,
+    stressors: Mapping[str, Any],
+    selected_stressor: str | None = None,
+) -> dict[str, int]:
+    """Compute exact total execution units per model across stressors, noise levels, datasets, folds, seeds."""
+    total_levels = 0
+    for stressor_name, cfg in stressors.items():
+        if selected_stressor is not None and stressor_name != selected_stressor:
+            continue
+        if not cfg.get("enabled", True):
+            continue
+        levels = cfg.get("ratios") or cfg.get("factors") or [0.0]
+        total_levels += len(levels)
+
+    totals: dict[str, int] = {}
+    for model_name, spec in models.items():
+        seeds_count = len(resolve_seeds_for_model(spec, protocol))
+        totals[model_name] = total_levels * n_datasets * protocol.n_splits * seeds_count
+    return totals
+
+
+def aggregate_rq2_noise_summaries(
+    unit_results: Sequence[RQ2UnitResult],
+) -> tuple[RQ2NoiseLevelSummary, ...]:
+    """Aggregate successful units by (model_name, stressor, noise_level) across datasets, folds, seeds."""
+    grouped: dict[tuple[str, str, float], list[RQ2UnitResult]] = defaultdict(list)
+    for unit in unit_results:
+        if unit.status == "OK" and unit.metrics is not None:
+            grouped[(unit.model_name, unit.stressor, float(unit.noise_level))].append(unit)
+
+    summaries: list[RQ2NoiseLevelSummary] = []
+    for (model_name, stressor, noise_level) in sorted(grouped):
+        items = grouped[(model_name, stressor, noise_level)]
+        datasets = {u.dataset_name for u in items}
+        aucroc_m, aucroc_s = _optional_mean_std([u.metrics.aucroc for u in items if u.metrics])
+        aucpr_m, aucpr_s = _optional_mean_std([u.metrics.aucpr for u in items if u.metrics])
+        acc_m, acc_s = _mean_std([u.metrics.accuracy for u in items if u.metrics])
+        mcc_m, mcc_s = _mean_std([u.metrics.mcc for u in items if u.metrics])
+        f1_m, f1_s = _mean_std([u.metrics.f1 for u in items if u.metrics])
+        prec_m, prec_s = _mean_std([u.metrics.precision for u in items if u.metrics])
+        rec_m, rec_s = _mean_std([u.metrics.recall for u in items if u.metrics])
+
+        summaries.append(
+            RQ2NoiseLevelSummary(
+                model_name=model_name,
+                stressor=stressor,
+                noise_level=noise_level,
+                n_datasets=len(datasets),
+                n_units=len(items),
+                aucroc_mean=aucroc_m,
+                aucroc_std=aucroc_s,
+                aucpr_mean=aucpr_m,
+                aucpr_std=aucpr_s,
+                accuracy_mean=acc_m,
+                accuracy_std=acc_s,
+                mcc_mean=mcc_m,
+                mcc_std=mcc_s,
+                f1_mean=f1_m,
+                f1_std=f1_s,
+                precision_mean=prec_m,
+                precision_std=prec_s,
+                recall_mean=rec_m,
+                recall_std=rec_s,
+                time_train_mean=_mean([u.resources.time_train for u in items if u.resources]),
+                time_test_mean=_mean([u.resources.time_test for u in items if u.resources]),
+                time_total_mean=_mean([u.resources.time_total for u in items if u.resources]),
+            )
+        )
+    return tuple(summaries)
+
+
+def compute_rq2_degradation_summaries(
+    noise_summaries: Sequence[RQ2NoiseLevelSummary],
+) -> tuple[RQ2DegradationSummary, ...]:
+    """Compute relative degradation compared to baseline (min noise_level for that model and stressor)."""
+    by_model_stressor: dict[tuple[str, str], list[RQ2NoiseLevelSummary]] = defaultdict(list)
+    for s in noise_summaries:
+        by_model_stressor[(s.model_name, s.stressor)].append(s)
+
+    degradations: list[RQ2DegradationSummary] = []
+    for (model_name, stressor), group in sorted(by_model_stressor.items()):
+        sorted_group = sorted(group, key=lambda x: x.noise_level)
+        baseline = sorted_group[0]
+        base_aucroc = baseline.aucroc_mean
+        base_aucpr = baseline.aucpr_mean
+        base_f1 = baseline.f1_mean
+
+        for item in sorted_group:
+            delta_aucroc = (
+                (item.aucroc_mean - base_aucroc)
+                if (item.aucroc_mean is not None and base_aucroc is not None)
+                else None
+            )
+            delta_aucpr = (
+                (item.aucpr_mean - base_aucpr)
+                if (item.aucpr_mean is not None and base_aucpr is not None)
+                else None
+            )
+            delta_f1 = (item.f1_mean - base_f1) if (item.f1_mean is not None and base_f1 is not None) else None
+
+            ret_aucroc = (
+                (item.aucroc_mean / base_aucroc)
+                if (item.aucroc_mean is not None and base_aucroc and base_aucroc > 0)
+                else None
+            )
+            ret_aucpr = (
+                (item.aucpr_mean / base_aucpr)
+                if (item.aucpr_mean is not None and base_aucpr and base_aucpr > 0)
+                else None
+            )
+
+            degradations.append(
+                RQ2DegradationSummary(
+                    model_name=model_name,
+                    stressor=stressor,
+                    noise_level=item.noise_level,
+                    delta_aucroc=delta_aucroc,
+                    delta_aucpr=delta_aucpr,
+                    delta_f1=delta_f1,
+                    retention_rate_aucroc=ret_aucroc,
+                    retention_rate_aucpr=ret_aucpr,
+                )
+            )
+    return tuple(degradations)

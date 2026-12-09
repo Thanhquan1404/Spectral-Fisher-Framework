@@ -9,6 +9,11 @@ import numpy as np
 from src.domain.entities.model_runtime import LoadedRawModel, ModelCapabilities
 from src.domain.ports.model_ports import ModelPort
 from src.infrastructure.models.adapters import seed_runtime_generators
+from src.infrastructure.models.adapters.fast_pyod_deep import (
+    AcceleratedAutoEncoder,
+    AcceleratedDeepSVDD,
+    AcceleratedDIF,
+)
 
 
 class PyOdModelAdapter:
@@ -16,7 +21,6 @@ class PyOdModelAdapter:
 
     def __init__(self, loaded: LoadedRawModel, *, seed: int | None = None) -> None:
         self._loaded = loaded
-        self._raw = loaded.raw_instance
         self._seed = seed
         self._fitted = False
         self._capabilities = ModelCapabilities(
@@ -24,6 +28,45 @@ class PyOdModelAdapter:
             deterministic=loaded.deterministic,
             device_policy=loaded.device_policy,
         )
+
+        # Route deep PyOD baselines to CUDA-accelerated, crash-resilient implementations
+        params = dict(loaded.resolved_params)
+        model_name = loaded.model_name
+        adapter_type = getattr(loaded, "adapter_key", None) or getattr(loaded, "adapter", "")
+
+        if model_name == "DeepSVDD" or adapter_type == "pyod_deepsvdd":
+            self._raw = AcceleratedDeepSVDD(
+                epochs=int(params.get("epochs", 50)),
+                batch_size=int(params.get("batch_size", 64)),
+                lr=float(params.get("lr", params.get("learning_rate", 0.001))),
+                contamination=float(params.get("contamination", 0.1)),
+                device=loaded.resolved_device,
+                random_state=seed,
+            )
+        elif model_name == "AutoEncoder" or adapter_type == "pyod_autoencoder":
+            self._raw = AcceleratedAutoEncoder(
+                epoch_num=int(params.get("epoch_num", params.get("epochs", 50))),
+                batch_size=int(params.get("batch_size", 64)),
+                lr=float(params.get("lr", 0.001)),
+                contamination=float(params.get("contamination", 0.1)),
+                hidden_neuron_list=params.get("hidden_neuron_list", [64, 32]),
+                device=loaded.resolved_device,
+                random_state=seed,
+            )
+        elif model_name == "DIF" or adapter_type == "pyod_dif":
+            self._raw = AcceleratedDIF(
+                batch_size=int(params.get("batch_size", 1024)),
+                n_ensemble=int(params.get("n_ensemble", 50)),
+                n_estimators=int(params.get("n_estimators", 6)),
+                contamination=float(params.get("contamination", 0.1)),
+                device=loaded.resolved_device if loaded.resolved_device != "cpu" else None,
+                random_state=seed,
+                n_jobs=int(params.get("n_jobs", 10)),
+            )
+        else:
+            self._raw = loaded.raw_instance
+            if model_name == "LUNAR" and hasattr(self._raw, "n_jobs"):
+                setattr(self._raw, "n_jobs", int(params.get("n_jobs", 10)))
 
     @property
     def model_name(self) -> str:
@@ -92,3 +135,26 @@ class PyOdModelAdapter:
 
     def get_params(self) -> dict[str, Any]:
         return dict(self._loaded.resolved_params)
+
+    def offload_to_cpu(self) -> None:
+        """Move underlying PyTorch modules to Host RAM to free GPU VRAM."""
+        if hasattr(self._raw, "offload_to_cpu"):
+            self._raw.offload_to_cpu()
+            return
+        for attr in ("net", "model", "network"):
+            mod = getattr(self._raw, attr, None)
+            if mod is not None and hasattr(mod, "to"):
+                mod.to("cpu")
+        if hasattr(self._raw, "device"):
+            try:
+                setattr(self._raw, "device", "cpu")
+            except Exception:
+                pass
+
+    def release_resources(self) -> None:
+        """Release underlying GPU/RAM model references after unit completion."""
+        if hasattr(self._raw, "release_resources"):
+            self._raw.release_resources()
+            return
+        self.offload_to_cpu()
+        self._raw = None
