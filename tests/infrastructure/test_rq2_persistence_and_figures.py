@@ -237,3 +237,91 @@ def test_evolution_models_have_distinct_colors() -> None:
     # SFF_OD must retain the original green
     sff_style, _ = _resolve_model_style("SFF_OD", 0)
     assert sff_style["color"] == "#15803d"
+
+
+def test_format_noise_level() -> None:
+    from src.infrastructure.reporting.rq2_figure_exporter import format_noise_level
+
+    assert format_noise_level(0.0, "irrelevant_features") == "0%"
+    assert format_noise_level(0.01, "irrelevant_features") == "1%"
+    assert format_noise_level(0.05, "irrelevant_features") == "5%"
+    assert format_noise_level(0.10, "irrelevant_features") == "10%"
+    assert format_noise_level(0.25, "irrelevant_features") == "25%"
+    assert format_noise_level(0.50, "irrelevant_features") == "50%"
+
+    assert format_noise_level(1.0, "duplicate_features") == "1×"
+    assert format_noise_level(2.0, "duplicate_features") == "2×"
+    assert format_noise_level(5.0, "duplicated_anomalies") == "5×"
+
+
+def test_heatmap_highlights_best_bold_second_underline_and_black_sff(
+    tmp_path: Path,
+) -> None:
+    from unittest.mock import patch
+    import matplotlib.pyplot as plt
+    from src.domain.entities.experiment_results import RQ2NoiseLevelSummary
+
+    def _ns(model: str, level: float, aucroc: float) -> RQ2NoiseLevelSummary:
+        return RQ2NoiseLevelSummary(
+            model_name=model,
+            stressor="irrelevant_features",
+            noise_level=level,
+            n_datasets=5,
+            n_units=5,
+            aucroc_mean=aucroc,
+            aucroc_std=0.01,
+            aucpr_mean=aucroc - 0.1,
+            aucpr_std=0.01,
+            accuracy_mean=0.9,
+            accuracy_std=0.01,
+            mcc_mean=0.5,
+            mcc_std=0.01,
+            f1_mean=0.6,
+            f1_std=0.01,
+            precision_mean=0.6,
+            precision_std=0.01,
+            recall_mean=0.6,
+            recall_std=0.01,
+            time_train_mean=0.1,
+            time_test_mean=0.01,
+            time_total_mean=0.11,
+        )
+
+    noise_summaries = [
+        _ns("SFF_OD", 0.0, 0.95),
+        _ns("SFF_OD", 0.5, 0.90),
+        _ns("DVM_AD", 0.0, 0.91),
+        _ns("DVM_AD", 0.5, 0.87),
+        _ns("KNN", 0.0, 0.82),
+        _ns("KNN", 0.5, 0.78),
+    ]
+
+    exporter = MatplotlibRQ2FigureExporter()
+    captured: dict[str, Any] = {}
+    orig_subplots = plt.subplots
+
+    def spy_subplots(*args: Any, **kwargs: Any) -> Any:
+        fig, ax = orig_subplots(*args, **kwargs)
+        captured["ax"] = ax
+        return fig, ax
+
+    with patch("matplotlib.pyplot.subplots", side_effect=spy_subplots):
+        out_path = exporter._render_heatmap(
+            out_dir=tmp_path,
+            stressor_name="irrelevant_features",
+            noise_summaries=noise_summaries,
+            metric_field="aucroc",
+            metric_title="AUCROC",
+        )
+
+    assert out_path is not None and out_path.is_file()
+    ax = captured["ax"]
+    ytick_labels = ax.get_yticklabels()
+    assert [lbl.get_text() for lbl in ytick_labels] == ["SFF_OD", "DVM_AD", "KNN"]
+    assert ytick_labels[0].get_fontweight() == "bold"
+    assert ytick_labels[1].get_fontweight() == "normal"
+    assert ytick_labels[2].get_fontweight() == "normal"
+    for lbl in ytick_labels:
+        assert lbl.get_color() == "#0f172a"
+    # Underline lines: 1 for y-tick[1] (DVM_AD) + 2 for second-best cells (one per column)
+    assert len(ax.lines) == 3

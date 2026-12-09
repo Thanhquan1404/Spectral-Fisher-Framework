@@ -8,10 +8,9 @@ This directory contains composable CLI runners and observability tools for the S
 | :--- | :--- |
 | `scripts/run_rq1.py` | Run the **RQ1 Effectiveness Benchmark** (leak-free K-fold CV, multi-seed evaluation, `(1 - nu)` quantile calibration, Friedman/Nemenyi/Holm-Wilcoxon tests, statistical plots, and Terminal 1 logs). |
 | `scripts/run_rq2.py` | Run the **RQ2 Robustness Benchmark** (noise stress tests: irrelevant features, duplicate features, and training label contamination across noise ratios; degradation curves, retention rates, and high-stress Friedman/Nemenyi tests). |
-| `scripts/regenerate_figures.py` | **Standalone figure generator** to re-render publication-quality figures (degradation curves, heatmaps, CD diagrams, score boxplots) into `new-figures/` from existing output directories without refitting models. |
+| `scripts/combine_rq1_runs.py` | Combine multiple **RQ1** run directories (e.g., classical/spectral CPU run + deep GPU run) into unified summaries, statistical tests, and figures. |
+| `scripts/combine_rq2_runs.py` | Combine multiple **RQ2** run/stressor directories for a target stressor into unified fold CSVs, noise/degradation summaries, high-stress statistical tests, and figures. |
 | `scripts/run_dashboard.py` | Launch **Terminal 2 Live Rich Dashboard** showing overall completion, per-model success %, dataset progress, and `SFF_OD` vs. best baseline comparisons configured via `configs/external/dashboard.yaml`. |
-| `scripts/run_windows_experiment.cmd` / `.ps1` | **Windows one-click runner** with automatic UTF-8 console, PyTorch `expandable_segments:True` allocator, and `nvidia_cuda_6gb` profile for 6GB VRAM cards. |
-| `scripts/preview_observability.py` | Simulate a fast Terminal 1 run without fitting real models (useful for testing logging formatting and dashboard layout). |
 | `scripts/generate_synthetic.py` | Generate synthetic tabular benchmark datasets for robustness/scalability experiments. |
 
 ---
@@ -320,38 +319,25 @@ outputs/RQ2/{run_id}/
 
 ---
 
-## Standalone Figure Re-generation (`scripts/regenerate_figures.py`)
+## Combining Separate Model Runs (`combine_rq1_runs.py` & `combine_rq2_runs.py`)
 
-When styling, colors, colormaps, axis scaling, or CD diagrams need refinement, use `scripts/regenerate_figures.py` to re-render publication-quality figures directly from existing output CSVs and JSONs **without re-running model training or statistical tests**.
+When classical/spectral models and deep learning models are executed in separate runs (for example, CPU vs. GPU machines), merge them into a unified benchmark directory without modifying the original source directories.
 
-### Key Figure Capabilities:
-1. **Clean Degradation Curves**:
-   - Standard deviation shading bands are omitted so lines and markers remain crisp, distinct, and uncluttered.
-   - **Dynamic Oy (Y-axis) Scaling**: Automatically spans $[ \max(0, \text{min} - 5\%), \min(1, \text{max} + 5\%) ]$ across all evaluated models and noise levels, fully utilizing vertical canvas space instead of squishing curves into $[0, 1]$.
-   - **Categorical Ox (X-axis) Spacing**: Formats ratios as clean percentages (`0%`, `1%`, `5%`, `10%`, `25%`, `50%`) and duplicate factors as multipliers (`1×`, `2×`...). Discrete equidistant columns prevent tick label collisions (e.g., `0.00` and `0.01`).
-2. **Performance Heatmaps**:
-   - **Oy**: Models (sorted with top-performing models at the top).
-   - **Ox**: Noise ratios or stress levels.
-   - **Colormap**: `RdYlGn` (Green = High performance, Yellow = Medium, Red = Low performance).
-   - Contrast-aware numeric annotations inside each cell (white text on dark green/red, black on yellow).
-3. **True Demsar Critical Difference (CD) Diagrams**:
-   - Replicates the publication-quality Demšar layout: rank axis, best half on the right, worst half on the left, drop lines, Nemenyi critical difference indicator bar, and horizontal clique bars linking non-significantly different models.
-4. **Target Directory (`new-figures/`)**:
-   - By default, newly generated figures are placed in `<run-dir>/[<stressor>/]new-figures/`, leaving existing experiment artifacts untouched.
+### Combining RQ2 Stressor Runs (`scripts/combine_rq2_runs.py`)
 
-### Usage Examples:
+Provide the source stressor (or parent run) directories via `--run-dirs` and the target `--stressor` name:
 
 ```bash
-# Re-generate all figures for an RQ2 run (processes all stressors found in the run)
-.venv/bin/python scripts/regenerate_figures.py --rq RQ2 --run-dir outputs/RQ2/20261123_113056
-
-# Re-generate figures for a single isolated stressor folder
-.venv/bin/python scripts/regenerate_figures.py --rq RQ2 --run-dir outputs/RQ2/20261123_113056/irrelevant_features
-
-# Re-generate figures and redirect them to a custom output directory
-.venv/bin/python scripts/regenerate_figures.py --rq RQ2 --run-dir outputs/RQ2/20261123_113056 --figures-dir custom_paper_figures/
-
-# Re-generate figures for an RQ1 run (Demsar CD diagrams & score boxplots)
-.venv/bin/python scripts/regenerate_figures.py --rq RQ1 --run-dir outputs/RQ1/20261119_120900
+.venv/bin/python scripts/combine_rq2_runs.py \
+  --run-dirs outputs/RQ2/47datasets/duplicate_features outputs/RQ2/47datasets-deepmodels/duplicate_features \
+  --stressor duplicate_features \
+  --output-dir outputs/RQ2/combined/duplicate_features
 ```
+
+Useful options:
+- `--reference-model SFF_OD`: Reference detector for Holm-Wilcoxon pairwise tests (default: `SFF_OD`).
+- `--metrics aucroc aucpr f1`: Metrics evaluated in high-stress statistical tests (default: `aucroc aucpr f1`).
+- `--stat-noise-level`: Override the noise level used for high-stress statistical tests (default: maximum evaluated noise level).
+- `--common-datasets-only`: Restrict noise-level summaries and degradation curves strictly to datasets where every model succeeded (statistical tests always use the common dataset intersection across all models so no model is dropped).
+- `--no-figures`: Skip rendering PNG degradation curves, heatmaps, and high-stress CD diagrams.
 

@@ -171,6 +171,24 @@ def format_noise_level(level: float, stressor_name: str) -> str:
     return f"{pct:.1f}%"
 
 
+def _underline_text(
+    ax: plt.Axes,
+    text_artist: Any,
+    renderer: Any,
+    *,
+    color: str,
+    transform: Any,
+    lw: float = 0.85,
+    offset_px: float = 1.5,
+) -> None:
+    """Draw a crisp horizontal underline beneath a rendered Matplotlib Text artist."""
+    bbox = text_artist.get_window_extent(renderer)
+    inv = transform.inverted()
+    x0, y0 = inv.transform((bbox.x0, bbox.y0 - offset_px))
+    x1, _ = inv.transform((bbox.x1, bbox.y0 - offset_px))
+    ax.plot([x0, x1], [y0, y0], transform=transform, color=color, lw=lw, clip_on=False)
+
+
 class MatplotlibRQ2FigureExporter(ReportingPort):
     """Generates publication-quality RQ2 degradation curves, heatmaps, and high-stress CD diagrams."""
 
@@ -444,16 +462,28 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
             fontsize=10,
             fontweight="bold",
         )
-        ax.set_yticklabels(sorted_models, fontsize=10, fontweight="bold")
+        ax.set_yticklabels(sorted_models, fontsize=10, fontweight="normal", color="#0f172a")
+        y_tick_labels = ax.get_yticklabels()
+        if y_tick_labels:
+            y_tick_labels[0].set_fontweight("bold")
 
-        # Color the model yticklabels if SFF
-        for tick_label in ax.get_yticklabels():
-            txt = tick_label.get_text()
-            style, is_sff = _resolve_model_style(txt, 0)
-            if is_sff:
-                tick_label.set_color(style["color"])
+        # Determine per-column best and second-best values for cell emphasis
+        col_best: list[float | None] = [None] * n_cols
+        col_second: list[float | None] = [None] * n_cols
+        for j in range(n_cols):
+            col_vals = sorted(
+                {float(matrix[i, j]) for i in range(n_rows) if not np.isnan(matrix[i, j])},
+                reverse=True,
+            )
+            if col_vals:
+                col_best[j] = col_vals[0]
+                for cand in col_vals[1:]:
+                    if cand < col_vals[0] - 1e-9:
+                        col_second[j] = cand
+                        break
 
         # Add text annotations in each cell with luminance-based contrast
+        underlined_cells: list[tuple[Any, str]] = []
         for i in range(n_rows):
             for j in range(n_cols):
                 val = matrix[i, j]
@@ -462,7 +492,11 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
                 rgba = cmap(norm(val))
                 luminance = 0.299 * rgba[0] + 0.587 * rgba[1] + 0.114 * rgba[2]
                 text_color = "white" if luminance < 0.45 else "black"
-                ax.text(
+                best_v = col_best[j]
+                second_v = col_second[j]
+                is_best = best_v is not None and val >= best_v - 1e-9
+                is_second = not is_best and second_v is not None and abs(val - second_v) <= 1e-9
+                t_artist = ax.text(
                     j,
                     i,
                     f"{val:.3f}",
@@ -470,8 +504,10 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
                     va="center",
                     color=text_color,
                     fontsize=9,
-                    fontweight="bold" if "SFF" in sorted_models[i].upper() else "normal",
+                    fontweight="bold" if is_best else "normal",
                 )
+                if is_second:
+                    underlined_cells.append((t_artist, text_color))
 
         x_label_map = {
             "irrelevant_features": "Noise Ratio ρ (Irrelevant Features)",
@@ -499,6 +535,29 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
         cbar.set_label(f"Mean {metric_title}", fontsize=10, fontweight="bold")
 
         plt.tight_layout()
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        if len(y_tick_labels) >= 2:
+            _underline_text(
+                ax,
+                y_tick_labels[1],
+                renderer,
+                color="#0f172a",
+                transform=ax.transAxes,
+                lw=0.95,
+                offset_px=1.5,
+            )
+        for t_artist, t_color in underlined_cells:
+            _underline_text(
+                ax,
+                t_artist,
+                renderer,
+                color=t_color,
+                transform=ax.transData,
+                lw=0.85,
+                offset_px=1.2,
+            )
+
         save_path = out_dir / f"{stressor_name}_{metric_field}_heatmap.png"
         fig.savefig(save_path, dpi=DPI, bbox_inches="tight")
         plt.close(fig)
@@ -531,8 +590,8 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
         fig = plt.figure(dpi=DPI)
         renderer = fig.canvas.get_renderer()
 
-        def text_w(s: str, **kw: Any) -> float:
-            t = fig.text(0, 0, s, fontsize=FONT_PT, **kw)
+        def text_w(s: str, fs: float = FONT_PT, **kw: Any) -> float:
+            t = fig.text(0, 0, s, fontsize=fs, **kw)
             w = t.get_window_extent(renderer).width
             t.remove()
             return w
@@ -546,7 +605,7 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
         p_str = f" | Friedman p={report.friedman_p:.2e}" if report.friedman_p is not None else ""
         cd_str = f" | CD={report.nemenyi_cd:.2f}" if report.nemenyi_cd is not None else ""
         title = f"High-Stress CD Diagram: {clean_stressor_title} ({report.metric.upper()}) (N={report.n_datasets}{cd_str}{p_str})"
-        title_w = text_w(title, fontweight="bold")
+        title_w = text_w(title, fs=12.0, fontweight="bold")
 
         # horizontal layout
         lo = math.floor(min(ranks))
@@ -622,6 +681,10 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
             ax.text(X(t), y_axis - 9, str(t), ha="center", va="bottom", fontsize=FONT_PT)
 
         # drop lines + labels
+        best_model_name = names[0]
+        second_model_name = names[1] if len(names) >= 2 else None
+        underlined_cd_labels: list[Any] = []
+
         def draw_side(group: list[tuple[str, float]], side: str) -> None:
             for row, (name, rank) in enumerate(group):
                 y = y_row0 + row * pitch
@@ -629,11 +692,10 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
                 x_end = x_axis_right + LABEL_GAP_PX if side == "right" else x_axis_left - LABEL_GAP_PX
                 ax.plot([x, x], [y_axis, y], "k-", lw=lw_line, zorder=1)
                 ax.plot([x, x_end], [y, y], "k-", lw=lw_line, zorder=1)
-                style, is_sff = _resolve_model_style(name, 0)
-                font_weight = "bold" if is_sff else "normal"
-                font_color = style["color"] if is_sff else "#0f172a"
+                font_weight = "bold" if name == best_model_name else "normal"
+                font_color = "#0f172a"
                 if side == "right":
-                    ax.text(
+                    t_lbl = ax.text(
                         x_end + TEXT_PAD_PX,
                         y,
                         f"{rank:.2f}  {name}",
@@ -644,7 +706,7 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
                         color=font_color,
                     )
                 else:
-                    ax.text(
+                    t_lbl = ax.text(
                         x_end - TEXT_PAD_PX,
                         y,
                         f"{name}  {rank:.2f}",
@@ -654,9 +716,25 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
                         fontweight=font_weight,
                         color=font_color,
                     )
+                if second_model_name is not None and name == second_model_name:
+                    underlined_cd_labels.append(t_lbl)
 
         draw_side(right, "right")
         draw_side(left, "left")
+
+        if underlined_cd_labels:
+            fig.canvas.draw()
+            cd_renderer = fig.canvas.get_renderer()
+            for t_lbl in underlined_cd_labels:
+                _underline_text(
+                    ax,
+                    t_lbl,
+                    cd_renderer,
+                    color="#0f172a",
+                    transform=ax.transData,
+                    lw=0.9,
+                    offset_px=1.5,
+                )
 
         # clique bars (models not significantly different)
         for idx, (a, b) in enumerate(cliques):
