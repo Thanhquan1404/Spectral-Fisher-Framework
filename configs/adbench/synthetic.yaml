@@ -1,6 +1,7 @@
 # RQ3 synthetic outlier taxonomy datasets (47 ADBench Classical datasets across 4 archetypes).
 pool_name: "synthetic"
-subdir: "Synthetic_datasets"
+# subdir: "Synthetic_datasets"
+subdir: "Synthetic_datasets_50k"
 enabled: true
 max_samples: null
 selected_datasets: []
