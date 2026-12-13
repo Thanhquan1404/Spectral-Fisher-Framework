@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.combine_rq2_runs import combine_rq2_runs, main
+from scripts.combine_rq2_runs import combine_all_rq2_runs, combine_rq2_runs, main
 
 
 def _write_rq2_fold_csv(
@@ -228,7 +228,7 @@ def test_combine_rq2_runs_merges_models_deduplicates_and_handles_partial_failure
 
     # Verify figures rendered
     figs_dir = out_dir / "statistic" / "figures"
-    assert (figs_dir / f"{stressor}_aucpr_degradation.png").is_file()
+    assert (figs_dir / "rq2_degradation_grid.png").is_file()
     assert (figs_dir / f"{stressor}_aucpr_heatmap.png").is_file()
     assert (figs_dir / f"high_stress_cd_{stressor}_aucpr.png").is_file()
 
@@ -273,15 +273,13 @@ def test_combine_rq2_runs_cli_and_missing_stressor_error(tmp_path: Path) -> None
         [
             "--run-dirs",
             str(run_dir),
-            "--stressor",
-            stressor,
             "--output-dir",
             str(out_dir),
             "--no-figures",
         ]
     )
     assert rc == 0
-    assert (out_dir / "statistic" / f"{stressor}_by_noise_level_summary.csv").is_file()
+    assert (out_dir / stressor / "statistic" / f"{stressor}_by_noise_level_summary.csv").is_file()
 
     with pytest.raises(ValueError, match="No rows found for stressor"):
         combine_rq2_runs(
@@ -290,6 +288,58 @@ def test_combine_rq2_runs_cli_and_missing_stressor_error(tmp_path: Path) -> None
             output_dir=tmp_path / "bad_out",
             render_figures=False,
         )
+
+
+def test_combine_all_rq2_runs_discovers_and_combines_multiple_stressors(tmp_path: Path) -> None:
+    run_cpu = tmp_path / "run_cpu"
+    run_gpu = tmp_path / "run_gpu"
+    out_dir = tmp_path / "combined_all"
+
+    for stressor, lvl in (("irrelevant_features", 0.0), ("duplicate_features", 1.0), ("label_contamination", 0.0)):
+        _write_rq2_fold_csv(
+            run_cpu / stressor / "folds" / f"SFF_OD_{stressor}_rq2_experiment.csv",
+            [
+                _make_row(
+                    run_id="cpu",
+                    dataset="14_glass",
+                    model="SFF_OD",
+                    model_family="spectral",
+                    stressor=stressor,
+                    noise_level=lvl,
+                    kfold=1,
+                    seed=42,
+                    aucroc=0.92,
+                    aucpr=0.78,
+                    f1=0.65,
+                )
+            ],
+        )
+        _write_rq2_fold_csv(
+            run_gpu / stressor / "folds" / f"DRLAD_{stressor}_rq2_experiment.csv",
+            [
+                _make_row(
+                    run_id="gpu",
+                    dataset="14_glass",
+                    model="DRLAD",
+                    model_family="deep",
+                    stressor=stressor,
+                    noise_level=lvl,
+                    kfold=1,
+                    seed=42,
+                    aucroc=0.84,
+                    aucpr=0.68,
+                    f1=0.55,
+                )
+            ],
+        )
+
+    res = combine_all_rq2_runs([run_cpu, run_gpu], out_dir, render_figures=True)
+    assert res["stressors"] == ["duplicate_features", "irrelevant_features", "label_contamination"]
+    for stressor in res["stressors"]:
+        assert (out_dir / stressor / "folds" / f"SFF_OD_{stressor}_rq2_experiment.csv").is_file()
+        assert (out_dir / stressor / "folds" / f"DRLAD_{stressor}_rq2_experiment.csv").is_file()
+        assert (out_dir / stressor / "statistic" / f"{stressor}_statistical_tests.csv").is_file()
+    assert (out_dir / "figures" / "rq2_degradation_grid.png").is_file()
 
 
 def test_combine_rq2_runs_preserves_ok_rows_with_nan_auc(tmp_path: Path) -> None:

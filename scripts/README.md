@@ -9,7 +9,7 @@ This directory contains composable CLI runners and observability tools for the S
 | `scripts/run_rq1.py` | Run the **RQ1 Effectiveness Benchmark** (leak-free K-fold CV, multi-seed evaluation, `(1 - nu)` quantile calibration, Friedman/Nemenyi/Holm-Wilcoxon tests, statistical plots, and Terminal 1 logs). |
 | `scripts/run_rq2.py` | Run the **RQ2 Robustness Benchmark** (noise stress tests: irrelevant features, duplicate features, and training label contamination across noise ratios; degradation curves, retention rates, and high-stress Friedman/Nemenyi tests). |
 | `scripts/combine_rq1_runs.py` | Combine multiple **RQ1** run directories (e.g., classical/spectral CPU run + deep GPU run) into unified summaries, statistical tests, and figures. |
-| `scripts/combine_rq2_runs.py` | Combine multiple **RQ2** run/stressor directories for a target stressor into unified fold CSVs, noise/degradation summaries, high-stress statistical tests, and figures. |
+| `scripts/combine_rq2_runs.py` | Combine multiple **RQ2** run/stressor directories across all discovered stressors into unified fold CSVs, noise/degradation summaries, high-stress statistical tests, and figures. |
 | `scripts/run_dashboard.py` | Launch **Terminal 2 Live Rich Dashboard** showing overall completion, per-model success %, dataset progress, and `SFF_OD` vs. best baseline comparisons configured via `configs/external/dashboard.yaml`. |
 | `scripts/generate_synthetic.py` | Generate synthetic tabular benchmark datasets for robustness/scalability experiments. |
 
@@ -325,13 +325,12 @@ When classical/spectral models and deep learning models are executed in separate
 
 ### Combining RQ2 Stressor Runs (`scripts/combine_rq2_runs.py`)
 
-Provide the source stressor (or parent run) directories via `--run-dirs` and the target `--stressor` name:
+Provide the source RQ2 run (or direct stressor) directories via `--run-dirs`; all discovered stressors are combined automatically under `<output-dir>/<stressor>/`:
 
 ```bash
 .venv/bin/python scripts/combine_rq2_runs.py \
-  --run-dirs outputs/RQ2/47datasets/duplicate_features outputs/RQ2/47datasets-deepmodels/duplicate_features \
-  --stressor duplicate_features \
-  --output-dir outputs/RQ2/combined/duplicate_features
+  --run-dirs outputs/RQ2/47datasets outputs/RQ2/47datasets-deepmodels \
+  --output-dir outputs/RQ2/combined
 ```
 
 Useful options:

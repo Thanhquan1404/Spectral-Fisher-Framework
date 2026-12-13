@@ -1,10 +1,11 @@
-"""Combine RQ2 experimental results across multiple runs for a given stressor.
+"""Combine RQ2 experimental results across multiple runs for all discovered stressors.
 
-Reads per-model fold CSVs from multiple RQ2 stressor directories (or parent run
-directories containing ``<stressor>/folds/``), deduplicates unit records without
-mutating any source directory, and writes unified fold CSVs, noise-level
-summaries, relative degradation tables, high-stress statistical tests, and
-publication figures.
+Reads per-model fold CSVs from multiple RQ2 run directories (either parent run
+directories containing ``<stressor>/folds/`` or direct stressor directories
+containing ``folds/``), automatically discovers all stressors present, deduplicates
+unit records without mutating any source directory, and writes unified fold CSVs,
+noise-level summaries, relative degradation tables, high-stress statistical tests,
+and publication figures per stressor under ``<output_dir>/<stressor>/``.
 """
 
 from __future__ import annotations
@@ -58,6 +59,27 @@ def _resolve_stressor_dir(run_dir: Path, stressor: str) -> Path:
     raise FileNotFoundError(
         f"Could not locate folds/ directory under '{run_dir}' or '{nested}'."
     )
+
+
+def _discover_stressors(run_dirs: Sequence[Path]) -> list[str]:
+    """Discover all RQ2 stressor names present across parent or direct run directories."""
+    found: set[str] = set()
+    for raw_dir in run_dirs:
+        run_dir = Path(raw_dir)
+        if not run_dir.is_dir():
+            continue
+        if (run_dir / "folds").is_dir():
+            for csv_file in sorted((run_dir / "folds").glob("*.csv")):
+                try:
+                    df = pd.read_csv(csv_file, usecols=["stressor"])
+                    found.update(str(v) for v in df["stressor"].dropna().unique())
+                except Exception:
+                    continue
+        else:
+            for child in sorted(run_dir.iterdir()):
+                if child.is_dir() and (child / "folds").is_dir():
+                    found.add(child.name)
+    return sorted(found)
 
 
 def _load_rq2_units_from_csv(csv_path: Path, stressor: str) -> list[RQ2UnitResult]:
@@ -387,30 +409,112 @@ def combine_rq2_runs(
         "models": sorted(model_counts.keys()),
         "stat_noise_level": target_stat_level,
         "stat_common_datasets": stat_common_datasets,
+        "noise_summaries": noise_summaries,
         "statistical_reports": statistical_reports,
         "artifacts": artifacts,
     }
 
 
+def combine_all_rq2_runs(
+    run_dirs: Sequence[Path],
+    output_dir: Path,
+    *,
+    reference_model: str = "SFF_OD",
+    metrics: Sequence[str] = ("aucroc", "aucpr", "f1"),
+    stat_noise_level: float | None = None,
+    common_datasets_only: bool = False,
+    render_figures: bool = True,
+) -> dict[str, Any]:
+    """Discover and combine all RQ2 stressors across multiple run directories."""
+    if not run_dirs:
+        raise ValueError("At least one run directory must be provided.")
+
+    stressors = _discover_stressors(run_dirs)
+    if not stressors:
+        raise ValueError(
+            f"No RQ2 stressors with folds/ CSVs found under {[str(d) for d in run_dirs]}."
+        )
+
+    per_stressor: dict[str, dict[str, Any]] = {}
+    for stressor in stressors:
+        matching_dirs: list[Path] = []
+        for raw_dir in run_dirs:
+            d = Path(raw_dir)
+            if (d / stressor / "folds").is_dir():
+                matching_dirs.append(d)
+            elif (d / "folds").is_dir():
+                # Include direct stressor folder only if it contains rows for this stressor
+                has_rows = False
+                for csv_file in (d / "folds").glob("*.csv"):
+                    try:
+                        df_col = pd.read_csv(csv_file, usecols=["stressor"])
+                        if (df_col["stressor"].astype(str) == stressor).any():
+                            has_rows = True
+                            break
+                    except Exception:
+                        continue
+                if has_rows:
+                    matching_dirs.append(d)
+
+        if not matching_dirs:
+            continue
+
+        stressor_out = Path(output_dir) / stressor
+        per_stressor[stressor] = combine_rq2_runs(
+            run_dirs=matching_dirs,
+            stressor=stressor,
+            output_dir=stressor_out,
+            reference_model=reference_model,
+            metrics=metrics,
+            stat_noise_level=stat_noise_level,
+            common_datasets_only=common_datasets_only,
+            render_figures=render_figures,
+        )
+
+    if not per_stressor:
+        raise ValueError(
+            f"No valid RQ2 units found for any discovered stressor under {[str(d) for d in run_dirs]}."
+        )
+
+    combined_grid_path: str | None = None
+    if render_figures:
+        all_noise_summaries = [
+            s for res in per_stressor.values() for s in res.get("noise_summaries", ())
+        ]
+        if all_noise_summaries:
+            combined_figs_dir = Path(output_dir) / "figures"
+            combined_figs_dir.mkdir(parents=True, exist_ok=True)
+            exporter = MatplotlibRQ2FigureExporter()
+            grid = exporter._render_degradation_curve(
+                out_dir=combined_figs_dir,
+                noise_summaries=all_noise_summaries,
+            )
+            if grid is not None:
+                combined_grid_path = str(grid)
+                print(f"[combine_rq2] Rendered combined degradation grid to {grid}.")
+
+    return {
+        "output_dir": str(output_dir),
+        "stressors": sorted(per_stressor.keys()),
+        "results_by_stressor": per_stressor,
+        "combined_degradation_grid": combined_grid_path,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Combine multiple RQ2 stressor runs into unified folds, statistics, and figures."
+        description="Combine multiple RQ2 runs across all discovered stressors into unified folds, statistics, and figures."
     )
     parser.add_argument(
         "--run-dirs",
         nargs="+",
         required=True,
-        help="Source RQ2 stressor directories (or parent run directories containing <stressor>/folds).",
-    )
-    parser.add_argument(
-        "--stressor",
-        required=True,
-        help="Target RQ2 stressor name (e.g., duplicate_features, irrelevant_features, label_contamination).",
+        help="Source RQ2 run directories (parent run directories or direct <stressor> folders).",
     )
     parser.add_argument(
         "--output-dir",
         default=None,
-        help="Target output directory (default: outputs/RQ2/combined/<stressor>).",
+        help="Target base output directory (default: outputs/RQ2/combined).",
     )
     parser.add_argument(
         "--reference-model",
@@ -450,11 +554,10 @@ def main(argv: list[str] | None = None) -> int:
     out_path = (
         Path(args.output_dir)
         if args.output_dir is not None
-        else Path("outputs") / "RQ2" / "combined" / args.stressor
+        else Path("outputs") / "RQ2" / "combined"
     )
-    combine_rq2_runs(
+    combine_all_rq2_runs(
         run_dirs=run_paths,
-        stressor=args.stressor,
         output_dir=out_path,
         reference_model=args.reference_model,
         metrics=args.metrics,

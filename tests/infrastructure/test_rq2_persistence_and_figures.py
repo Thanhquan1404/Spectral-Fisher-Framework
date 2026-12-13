@@ -212,8 +212,8 @@ def test_render_rq2_figures(tmp_path: Path, sample_rq2_data: Any) -> None:
         statistical_reports=stat_reports,
     )
 
-    assert "irrelevant_features_aucroc_degradation" in rendered
-    assert "irrelevant_features_aucpr_degradation" in rendered
+    assert "rq2_degradation_grid" in rendered
+    assert "irrelevant_features_aucpr_heatmap" in rendered
     assert "irrelevant_features_high_stress_cd_aucroc" in rendered
 
     for key, path_str in rendered.items():
