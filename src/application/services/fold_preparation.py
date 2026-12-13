@@ -16,6 +16,8 @@ from src.domain.entities.experiment_results import (
     RQ2DegradationSummary,
     RQ2NoiseLevelSummary,
     RQ2UnitResult,
+    RQ3ArchetypeSummary,
+    RQ3UnitResult,
 )
 
 _METRIC_NAME_ALIASES: dict[str, str] = {
@@ -381,3 +383,87 @@ def compute_rq2_degradation_summaries(
                 )
             )
     return tuple(degradations)
+
+
+def compute_rq3_model_unit_totals(
+    models: Mapping[str, ModelSpec],
+    n_datasets: int,
+    n_archetypes: int,
+    protocol: ProtocolConfig,
+) -> dict[str, int]:
+    """Compute exact total execution units per model across archetypes, datasets, folds, seeds."""
+    totals: dict[str, int] = {}
+    for model_name, spec in models.items():
+        seeds_count = len(resolve_seeds_for_model(spec, protocol))
+        totals[model_name] = n_archetypes * n_datasets * protocol.n_splits * seeds_count
+    return totals
+
+
+def convert_rq3_to_rq1_units(unit_results: Sequence[RQ3UnitResult]) -> list[RQ1UnitResult]:
+    """Project RQ3UnitResult records into RQ1UnitResult for shared kfold/total aggregation."""
+    return [
+        RQ1UnitResult(
+            run_id=u.run_id,
+            dataset_name=u.dataset_name,
+            model_name=u.model_name,
+            model_family=u.model_family,
+            deterministic=u.deterministic,
+            fold_index=u.fold_index,
+            seed=u.seed,
+            threshold=u.threshold,
+            metrics=u.metrics,
+            resources=u.resources,
+            status=u.status,
+            error_message=u.error_message,
+        )
+        for u in unit_results
+    ]
+
+
+def aggregate_rq3_archetype_summaries(
+    unit_results: Sequence[RQ3UnitResult],
+) -> tuple[RQ3ArchetypeSummary, ...]:
+    """Aggregate successful RQ3 units by (model_name, archetype) across datasets, folds, and seeds."""
+    grouped: dict[tuple[str, str], list[RQ3UnitResult]] = defaultdict(list)
+    for unit in unit_results:
+        if unit.status == "OK" and unit.metrics is not None:
+            grouped[(unit.model_name, unit.archetype)].append(unit)
+
+    summaries: list[RQ3ArchetypeSummary] = []
+    for (model_name, archetype) in sorted(grouped):
+        items = grouped[(model_name, archetype)]
+        datasets = {u.dataset_name for u in items}
+        aucroc_m, aucroc_s = _optional_mean_std([u.metrics.aucroc for u in items if u.metrics])
+        aucpr_m, aucpr_s = _optional_mean_std([u.metrics.aucpr for u in items if u.metrics])
+        acc_m, acc_s = _mean_std([u.metrics.accuracy for u in items if u.metrics])
+        mcc_m, mcc_s = _mean_std([u.metrics.mcc for u in items if u.metrics])
+        f1_m, f1_s = _mean_std([u.metrics.f1 for u in items if u.metrics])
+        prec_m, prec_s = _mean_std([u.metrics.precision for u in items if u.metrics])
+        rec_m, rec_s = _mean_std([u.metrics.recall for u in items if u.metrics])
+
+        summaries.append(
+            RQ3ArchetypeSummary(
+                model_name=model_name,
+                archetype=archetype,
+                n_datasets=len(datasets),
+                n_units=len(items),
+                aucroc_mean=aucroc_m,
+                aucroc_std=aucroc_s,
+                aucpr_mean=aucpr_m,
+                aucpr_std=aucpr_s,
+                accuracy_mean=acc_m,
+                accuracy_std=acc_s,
+                mcc_mean=mcc_m,
+                mcc_std=mcc_s,
+                f1_mean=f1_m,
+                f1_std=f1_s,
+                precision_mean=prec_m,
+                precision_std=prec_s,
+                recall_mean=rec_m,
+                recall_std=rec_s,
+                time_train_mean=_mean([u.resources.time_train for u in items if u.resources]),
+                time_test_mean=_mean([u.resources.time_test for u in items if u.resources]),
+                time_total_mean=_mean([u.resources.time_total for u in items if u.resources]),
+            )
+        )
+    return tuple(summaries)

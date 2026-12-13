@@ -7,6 +7,9 @@ from collections.abc import Sequence
 import math
 from pathlib import Path
 from typing import Any
+import matplotlib.ticker as mticker
+from matplotlib.lines import Line2D
+
 
 import matplotlib
 
@@ -17,6 +20,7 @@ import numpy as np
 from src.domain.entities.experiment_results import (
     DatasetModelSummary,
     RQ2NoiseLevelSummary,
+    RQ3ArchetypeSummary,
     StatisticalTestReport,
 )
 from src.domain.ports.experiment_ports import ReportingPort
@@ -84,6 +88,49 @@ SFF_MODEL_STYLES: dict[str, dict[str, Any]] = {
     },
 }
 
+# Visual styles matching SFF (default) + Top 3 baselines
+HIGHLIGHT_STYLES: list[dict[str, object]] = [
+    # 0: Default SFF model
+    {
+        "color": "#1E78D6",
+        "marker": "o",
+        "linewidth": 2.5,
+        "markersize": 6.2,
+        "zorder": 10,
+    },
+    # 1: Rank 1 baseline
+    {
+        "color": "#E8681C",
+        "marker": "s",
+        "linewidth": 1.9,
+        "markersize": 5.6,
+        "zorder": 9,
+    },
+    # 2: Rank 2 baseline
+    {
+        "color": "#179E75",
+        "marker": "^",
+        "linewidth": 1.9,
+        "markersize": 6.0,
+        "zorder": 8,
+    },
+    # 3: Rank 3 baseline
+    {
+        "color": "#F0A518",
+        "marker": "D",
+        "linewidth": 1.9,
+        "markersize": 5.4,
+        "zorder": 7,
+    },
+]
+
+GRAY_BASELINE_STYLE: dict[str, object] = {
+    "color": "#B5B5B5",
+    "linewidth": 1.05,
+    "alpha": 0.85,
+    "zorder": 2,
+}
+
 COLOR_PALETTE = [
     "#0891b2",  # cyan
     "#dc2626",  # red
@@ -134,6 +181,69 @@ LABEL_GAP_PX = 28        # axis end -> label column
 TEXT_PAD_PX = 6          # line end -> text
 CLIQUE_STEP_PX = 10
 CLIQUE_THICK_PX = 4
+
+def _normalize_stressor_key(stressor: str) -> str:
+    """Map stressor aliases to canonical keys."""
+    key = stressor.strip().lower()
+    if key in {"duplicate_features", "duplicated_anomalies", "duplication"}:
+        return "duplication"
+    return key
+
+
+def _format_noise_tick(level: float, canonical_stressor: str) -> str:
+    """Format categorical x-axis ticks cleanly (e.g., 0, 1, 5, 10, 25, 50 or 1..6)."""
+    if canonical_stressor in {"irrelevant_features", "label_contamination"}:
+        # Support both proportions (0.05) and percentages (5.0)
+        pct = level * 100.0 if level <= 1.0 else level
+        return f"{int(round(pct))}" if np.isclose(pct, round(pct)) else f"{pct:g}"
+    return f"{int(round(level))}" if np.isclose(level, round(level)) else f"{level:g}"
+
+
+def _select_highlighted_models(
+    noise_summaries: Sequence[RQ2NoiseLevelSummary],
+    *,
+    sff_prefix: str = "SFF",
+    top_k: int = 3,
+    explicit_top_models: Sequence[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Return (highlighted_models_in_legend_order, remaining_baseline_models)."""
+    all_models = sorted({s.model_name for s in noise_summaries})
+    if not all_models:
+        return [], []
+
+    sff_models = [m for m in all_models if m.upper().startswith(sff_prefix.upper())]
+    sff_model = sff_models[0] if sff_models else None
+
+    if explicit_top_models is not None:
+        chosen = [m for m in explicit_top_models if m in all_models and m != sff_model][:top_k]
+    else:
+        # Rank non-SFF models by balanced mean across AUCROC and AUCPR
+        roc_scores: dict[str, list[float]] = defaultdict(list)
+        pr_scores: dict[str, list[float]] = defaultdict(list)
+        for s in noise_summaries:
+            if s.model_name == sff_model:
+                continue
+            if s.aucroc_mean is not None and np.isfinite(s.aucroc_mean):
+                roc_scores[s.model_name].append(float(s.aucroc_mean))
+            if s.aucpr_mean is not None and np.isfinite(s.aucpr_mean):
+                pr_scores[s.model_name].append(float(s.aucpr_mean))
+
+        candidates = [m for m in all_models if m != sff_model]
+
+        def _composite_score(model: str) -> float:
+            parts: list[float] = []
+            if roc_scores[model]:
+                parts.append(float(np.mean(roc_scores[model])))
+            if pr_scores[model]:
+                parts.append(float(np.mean(pr_scores[model])))
+            return float(np.mean(parts)) if parts else -np.inf
+
+        chosen = sorted(candidates, key=_composite_score, reverse=True)[:top_k]
+
+    highlighted: list[str] = ([sff_model] if sff_model else []) + chosen
+    highlighted_set = set(highlighted)
+    others = [m for m in all_models if m not in highlighted_set]
+    return highlighted, others
 
 
 def _pt(px: float) -> float:
@@ -202,6 +312,15 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
         # RQ1 delegated to MatplotlibRQ1FigureExporter
         return {}
 
+    def render_rq3_figures(
+        self,
+        *,
+        figures_dir: str,
+        archetype_summaries: Sequence[RQ3ArchetypeSummary],
+        statistical_reports_by_archetype: dict[str, Sequence[StatisticalTestReport]],
+    ) -> dict[str, str]:
+        return {}
+
     def render_rq2_figures(
         self,
         *,
@@ -215,17 +334,13 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
         out_dir.mkdir(parents=True, exist_ok=True)
         rendered: dict[str, str] = {}
 
-        # 1. Degradation line curves (AUCROC, AUCPR, F1)
-        for metric, title in [("aucroc", "AUCROC"), ("aucpr", "AUCPR"), ("f1", "F1")]:
-            line_path = self._render_degradation_curve(
-                out_dir=out_dir,
-                stressor_name=stressor_name,
-                noise_summaries=noise_summaries,
-                metric_field=metric,
-                metric_title=title,
-            )
-            if line_path:
-                rendered[f"{stressor_name}_{metric}_degradation"] = str(line_path)
+        # 1. Unified degradation curve grid (SFF + top-3 baselines)
+        grid_path = self._render_degradation_curve(
+            out_dir=out_dir,
+            noise_summaries=noise_summaries,
+        )
+        if grid_path:
+            rendered["rq2_degradation_grid"] = str(grid_path)
 
         # 2. Heatmaps (AUCROC, AUCPR, F1)
         for metric, title in [("aucroc", "AUCROC"), ("aucpr", "AUCPR"), ("f1", "F1")]:
@@ -256,142 +371,228 @@ class MatplotlibRQ2FigureExporter(ReportingPort):
         self,
         *,
         out_dir: Path,
-        stressor_name: str,
         noise_summaries: Sequence[RQ2NoiseLevelSummary],
-        metric_field: str,
-        metric_title: str,
+        stressor_order: Sequence[str] = (
+            "irrelevant_features",
+            "label_contamination",
+            "duplication",
+        ),
+        metrics: Sequence[tuple[str, str]] = (
+            ("aucroc", "Mean AUCROC"),
+            ("aucpr", "Mean AUCPR"),
+        ),
+        sff_prefix: str = "SFF",
+        top_k: int = 3,
+        explicit_top_models: Sequence[str] | None = None,
+        filename: str = "rq2_degradation_grid.png",
     ) -> Path | None:
-        """Render clean degradation curve without std shading, with dynamic Oy bounds and categorical Ox."""
-        by_model: dict[str, list[RQ2NoiseLevelSummary]] = defaultdict(list)
+        """Render a 2x3 degradation curve grid highlighting SFF + top-3 baselines over gray baselines."""
+        if not noise_summaries:
+            return None
+
+        highlighted_models, other_models = _select_highlighted_models(
+            noise_summaries,
+            sff_prefix=sff_prefix,
+            top_k=top_k,
+            explicit_top_models=explicit_top_models,
+        )
+        if not highlighted_models and not other_models:
+            return None
+
+        # Group records by (canonical_stressor, model_name)
+        grouped: dict[tuple[str, str], list[RQ2NoiseLevelSummary]] = defaultdict(list)
         for s in noise_summaries:
-            by_model[s.model_name].append(s)
+            c_stressor = _normalize_stressor_key(s.stressor)
+            grouped[(c_stressor, s.model_name)].append(s)
 
-        if not by_model:
-            return None
+        canonical_cols = [_normalize_stressor_key(st) for st in stressor_order]
+        n_rows = len(metrics)
+        n_cols = len(canonical_cols)
 
-        # Discover all unique noise levels
-        all_levels: set[float] = set()
-        for items in by_model.values():
-            all_levels.update(s.noise_level for s in items)
-        sorted_levels = sorted(all_levels)
-        if not sorted_levels:
-            return None
+        fig, axes = plt.subplots(
+            n_rows,
+            n_cols,
+            figsize=(13.2, 7.6),
+            dpi=DPI,
+            sharex="col",
+            sharey=False,
+        )
+        axes_grid = np.atleast_2d(axes)
 
-        level_to_x = {lvl: idx for idx, lvl in enumerate(sorted_levels)}
+        x_label_map = {
+            "irrelevant_features": "Irrelevant features (%)",
+            "label_contamination": "Label contamination (%)",
+            "duplication": "Duplication factor",
+        }
 
-        # Find min and max values across all valid plotted means
-        all_y_means: list[float] = []
-        for items in by_model.values():
-            for s in items:
-                if metric_field == "aucroc":
-                    val = s.aucroc_mean
-                elif metric_field == "aucpr":
-                    val = s.aucpr_mean
-                else:
-                    val = s.f1_mean
-                if val is not None and np.isfinite(val):
-                    all_y_means.append(float(val))
-
-        if not all_y_means:
-            return None
-
-        min_val = min(all_y_means)
-        max_val = max(all_y_means)
-
-        # Oy bounds: min - 5% and max + 5%, bounded in [0.0, 1.0]
-        y_lower = max(0.0, min_val - 0.05)
-        y_upper = min(1.0, max_val + 0.05)
-        if y_upper - y_lower < 0.10:
-            y_lower = max(0.0, y_lower - 0.05)
-            y_upper = min(1.0, y_upper + 0.05)
-
-        fig, ax = plt.subplots(figsize=(8.5, 5.5), dpi=DPI)
-        color_idx = 0
-
-        for model_name, items in sorted(by_model.items()):
-            sorted_items = sorted(items, key=lambda x: x.noise_level)
-            valid_pts: list[tuple[float, float]] = []
-            for s in sorted_items:
-                if metric_field == "aucroc":
-                    y = s.aucroc_mean
-                elif metric_field == "aucpr":
-                    y = s.aucpr_mean
-                else:
-                    y = s.f1_mean
-                if y is not None and np.isfinite(y):
-                    valid_pts.append((level_to_x[s.noise_level], float(y)))
-
-            if not valid_pts:
+        for col_idx, c_stressor in enumerate(canonical_cols):
+            # Discover sorted categorical noise levels for this stressor column
+            col_levels = sorted(
+                {
+                    s.noise_level
+                    for (st, _), items in grouped.items()
+                    if st == c_stressor
+                    for s in items
+                }
+            )
+            if not col_levels:
+                for row_idx in range(n_rows):
+                    axes_grid[row_idx, col_idx].set_visible(False)
                 continue
 
-            xs = np.array([p[0] for p in valid_pts])
-            ys = np.array([p[1] for p in valid_pts])
+            level_to_x = {lvl: idx for idx, lvl in enumerate(col_levels)}
 
-            style, is_sff = _resolve_model_style(model_name, color_idx)
+            for row_idx, (metric_field, metric_ylabel) in enumerate(metrics):
+                ax = axes_grid[row_idx, col_idx]
+                all_y_vals: list[float] = []
 
-            ax.plot(
-                xs,
-                ys,
-                label=model_name,
-                color=style["color"],
-                linewidth=style["linewidth"],
-                marker=style["marker"],
-                markersize=style["markersize"],
-                zorder=style["zorder"],
+                def _extract_xy(model: str) -> tuple[np.ndarray, np.ndarray] | None:
+                    items = sorted(
+                        grouped.get((c_stressor, model), []),
+                        key=lambda item: item.noise_level,
+                    )
+                    pts: list[tuple[int, float]] = []
+                    for item in items:
+                        if metric_field == "aucroc":
+                            val = item.aucroc_mean
+                        elif metric_field == "aucpr":
+                            val = item.aucpr_mean
+                        else:
+                            val = item.f1_mean
+                        if val is not None and np.isfinite(val):
+                            pts.append((level_to_x[item.noise_level], float(val)))
+                    if not pts:
+                        return None
+                    xs = np.array([p[0] for p in pts], dtype=float)
+                    ys = np.array([p[1] for p in pts], dtype=float)
+                    all_y_vals.extend(ys.tolist())
+                    return xs, ys
+
+                # 1. Plot unhighlighted baselines first in subtle neutral gray
+                for model in other_models:
+                    xy = _extract_xy(model)
+                    if xy is None:
+                        continue
+                    xs, ys = xy
+                    ax.plot(
+                        xs,
+                        ys,
+                        color=GRAY_BASELINE_STYLE["color"],
+                        linewidth=GRAY_BASELINE_STYLE["linewidth"],
+                        alpha=GRAY_BASELINE_STYLE["alpha"],
+                        zorder=GRAY_BASELINE_STYLE["zorder"],
+                    )
+
+                # 2. Plot SFF + Top 3 in reverse order so SFF stays visually on top
+                for rank_idx in range(len(highlighted_models) - 1, -1, -1):
+                    model = highlighted_models[rank_idx]
+                    xy = _extract_xy(model)
+                    if xy is None:
+                        continue
+                    xs, ys = xy
+                    style = HIGHLIGHT_STYLES[min(rank_idx, len(HIGHLIGHT_STYLES) - 1)]
+                    ax.plot(
+                        xs,
+                        ys,
+                        color=style["color"],
+                        linewidth=style["linewidth"],
+                        marker=style["marker"],
+                        markersize=style["markersize"],
+                        markeredgecolor="white",
+                        markeredgewidth=0.9,
+                        zorder=style["zorder"],
+                    )
+
+                # Categorical X-axis formatting
+                ax.set_xticks(range(len(col_levels)))
+                ax.set_xlim(-0.35, len(col_levels) - 0.65)
+                if row_idx == n_rows - 1:
+                    ax.set_xticklabels(
+                        [_format_noise_tick(lvl, c_stressor) for lvl in col_levels],
+                        fontsize=10,
+                        color="#333333",
+                    )
+                    ax.set_xlabel(
+                        x_label_map.get(c_stressor, c_stressor.replace("_", " ").title()),
+                        fontsize=11,
+                        color="#222222",
+                        labelpad=6,
+                    )
+                else:
+                    ax.tick_params(axis="x", labelbottom=False)
+
+                # Dynamic Y-axis bounds with clean tick spacing
+                if all_y_vals:
+                    y_min, y_max = min(all_y_vals), max(all_y_vals)
+                    span = max(y_max - y_min, 0.04)
+                    pad = span * 0.07
+                    ax.set_ylim(max(0.0, y_min - pad), min(1.0, y_max + pad))
+                    ax.yaxis.set_major_locator(
+                        mticker.MaxNLocator(nbins=6, steps=[1, 2, 2.5, 5, 10])
+                    )
+
+                ax.tick_params(axis="y", labelsize=10, colors="#333333")
+                if col_idx == 0:
+                    ax.set_ylabel(metric_ylabel, fontsize=11, color="#222222", labelpad=6)
+
+                # Clean publication spines & horizontal-only gridlines
+                ax.spines["top"].set_visible(False)
+                ax.spines["right"].set_visible(False)
+                ax.spines["left"].set_color("#555555")
+                ax.spines["bottom"].set_color("#555555")
+                ax.spines["left"].set_linewidth(0.85)
+                ax.spines["bottom"].set_linewidth(0.85)
+                ax.yaxis.grid(True, linestyle="-", linewidth=0.6, alpha=0.25, color="#888888")
+                ax.xaxis.grid(False)
+
+        # Build unified top legend matching SFF + Top 3 + "Other N baselines"
+        legend_handles: list[Line2D] = []
+        for idx, model in enumerate(highlighted_models):
+            style = HIGHLIGHT_STYLES[min(idx, len(HIGHLIGHT_STYLES) - 1)]
+            legend_handles.append(
+                Line2D(
+                    [0],
+                    [0],
+                    color=style["color"],
+                    linewidth=style["linewidth"],
+                    marker=style["marker"],
+                    markersize=style["markersize"] + 0.6,
+                    markeredgecolor="white",
+                    markeredgewidth=0.9,
+                    label=model,
+                )
             )
-            # Note: No fill_between (std shading removed for clarity)
 
-            if not is_sff:
-                color_idx += 1
+        if other_models:
+            legend_handles.append(
+                Line2D(
+                    [0],
+                    [0],
+                    color=GRAY_BASELINE_STYLE["color"],
+                    linewidth=1.2,
+                    label=f"Other {len(other_models)} baselines",
+                )
+            )
 
-        # X-axis ticks & labels with categorical equidistant spacing
-        ax.set_xticks(range(len(sorted_levels)))
-        ax.set_xticklabels(
-            [format_noise_level(lvl, stressor_name) for lvl in sorted_levels],
-            fontsize=9.5,
-        )
-        ax.set_xlim(-0.25, len(sorted_levels) - 0.75)
-
-        # Dynamic Y-axis limits
-        ax.set_ylim(y_lower, y_upper)
-
-        # Axis formatting
-        x_label_map = {
-            "irrelevant_features": "Noise Ratio ρ (Irrelevant Features)",
-            "duplicate_features": "Anomaly Duplication Factor t",
-            "duplicated_anomalies": "Anomaly Duplication Factor t",
-            "label_contamination": "Label Contamination Probability p",
-        }
-        ax.set_xlabel(
-            x_label_map.get(stressor_name, "Noise / Stress Level"),
-            fontsize=11,
-            fontweight="bold",
-        )
-        ax.set_ylabel(f"Mean {metric_title}", fontsize=11, fontweight="bold")
-        clean_stressor_title = stressor_name.replace("_", " ").title()
-        ax.set_title(
-            f"RQ2 Robustness: {clean_stressor_title} vs. {metric_title}",
-            fontsize=12,
-            fontweight="bold",
-            pad=12,
+        fig.legend(
+            handles=legend_handles,
+            loc="upper center",
+            bbox_to_anchor=(0.5, 0.995),
+            ncol=len(legend_handles),
+            frameon=False,
+            fontsize=10.5,
+            handlelength=2.4,
+            columnspacing=1.8,
         )
 
-        ax.grid(True, linestyle="--", alpha=0.5)
-
-        ax.legend(
-            loc="lower left",
-            bbox_to_anchor=(1.02, 0.0),
-            borderaxespad=0.0,
-            frameon=True,
-            fontsize=8.5,
-        )
-
-        plt.tight_layout()
-        save_path = out_dir / f"{stressor_name}_{metric_field}_degradation.png"
+        fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.93))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        save_path = out_dir / filename
         fig.savefig(save_path, dpi=DPI, bbox_inches="tight")
         plt.close(fig)
         return save_path
-
+    
+    
     def _render_heatmap(
         self,
         *,

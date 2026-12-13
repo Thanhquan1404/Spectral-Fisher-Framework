@@ -298,6 +298,9 @@ class BatchedGpuDeepRunner:
         device: str = "cuda:0",
         use_cuda_graphs: bool = True,
         max_batched_models: int = 25,
+        allow_tf32: bool = False,
+        amp_enabled: bool = False,
+        eval_batch_size: int = 2048,
     ) -> None:
         self.device = torch.device(device if torch.cuda.is_available() else "cpu")
         low_vram = _is_low_vram_gpu(self.device)
@@ -307,6 +310,15 @@ class BatchedGpuDeepRunner:
             and not low_vram
         )
         self.max_batched_models = max_batched_models
+        self.allow_tf32 = bool(allow_tf32)
+        self.amp_enabled = bool(amp_enabled)
+        self.eval_batch_size = max(256, int(eval_batch_size))
+        if self.device.type == "cuda" and self.allow_tf32 and torch.cuda.is_available():
+            try:
+                torch.backends.cuda.matmul.allow_tf32 = True
+                torch.backends.cudnn.allow_tf32 = True
+            except Exception:
+                pass
 
     def run_slice(self, units: list[BatchedUnitSpec]) -> list[BatchedUnitResult]:
         """Execute a homogenous slice of units with automatic CUDA OOM split-half retry."""
@@ -362,7 +374,7 @@ class BatchedGpuDeepRunner:
             return stacked_cpu.to(self.device, non_blocking=True)
 
         effective_bs = max(1, min(batch_size, n_samples))
-        eval_bs = 2048
+        eval_bs = self.eval_batch_size
 
         net: nn.Module | None = None
         optimizer: optim.Optimizer | None = None

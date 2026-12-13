@@ -567,7 +567,7 @@ def _render_hardware_telemetry_panel(state: ProgressState, theme: DashboardTheme
     ram_row.add_row(ram_bar, ram_detail)
     grid.add_row("System RAM", ram_row)
 
-    # GPU Preservation & Live Telemetry Panel Row (GTX 1660 / CUDA 90% Ceiling)
+    # GPU Preservation & Live Telemetry Panel Row (CUDA 90% Ceiling)
     if hw.vram_total_mb is not None:
         vram_pct = hw.vram_system_pct or 0.0
         vram_style = (

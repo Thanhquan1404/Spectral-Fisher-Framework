@@ -93,8 +93,15 @@ def probe_runtime_hardware(
 def _select_auto_profile_name(probe: Mapping[str, Any], profiles: Mapping[str, Any]) -> str:
     if probe.get("cuda_available"):
         vram_gb = probe.get("cuda_vram_gb")
-        if vram_gb is not None and vram_gb <= 6.5 and "nvidia_cuda_6gb" in profiles:
-            return "nvidia_cuda_6gb"
+        if vram_gb is not None:
+            if vram_gb <= 6.5 and "nvidia_cuda_6gb" in profiles:
+                return "nvidia_cuda_6gb"
+            if vram_gb > 32.0 and "nvidia_cuda_a100" in profiles:
+                return "nvidia_cuda_a100"
+            if vram_gb > 20.0 and "nvidia_cuda_l4" in profiles:
+                return "nvidia_cuda_l4"
+            if vram_gb > 12.5 and "nvidia_cuda_t4" in profiles:
+                return "nvidia_cuda_t4"
         if "nvidia_cuda" in profiles:
             return "nvidia_cuda"
     if probe.get("os_name") == "Darwin" and probe.get("mps_available") and "apple_silicon_mps" in profiles:
@@ -149,6 +156,7 @@ def resolve_hardware_profile(
         gpu_thermal_soft_limit_c=float(raw.get("gpu_thermal_soft_limit_c", 83.0)),
         gpu_thermal_hard_limit_c=float(raw.get("gpu_thermal_hard_limit_c", 90.0)),
         clear_cuda_cache_every_n_units=int(raw.get("clear_cuda_cache_every_n_units", 25)),
+        allow_tf32=bool(raw.get("allow_tf32", False)),
     )
 
 
@@ -182,6 +190,7 @@ def collect_hardware_declaration(
         "max_hardware_usage_pct": profile.max_hardware_usage_pct,
         "max_batched_models": profile.max_batched_models,
         "use_cuda_graphs": profile.use_cuda_graphs,
+        "allow_tf32": profile.allow_tf32,
         "os_name": os_name,
         "os_release": os_release,
         "python_version": py_ver,

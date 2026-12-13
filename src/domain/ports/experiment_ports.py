@@ -16,7 +16,10 @@ from src.domain.entities.experiment_results import (
     RQ2DegradationSummary,
     RQ2NoiseLevelSummary,
     RQ2UnitResult,
+    RQ3ArchetypeSummary,
+    RQ3UnitResult,
     StatisticalTestReport,
+    SyntheticGenerationSpec,
 )
 
 _T = TypeVar("_T")
@@ -116,6 +119,22 @@ class NoiseInjectorPort(Protocol):
 
 
 @runtime_checkable
+class SyntheticGeneratorPort(Protocol):
+    """Port for generating controlled ADBench synthetic outlier archetypes."""
+
+    def generate_archetype(
+        self,
+        X: Any,
+        y: Any,
+        *,
+        dataset_name: str,
+        archetype: str,
+        spec: SyntheticGenerationSpec,
+    ) -> tuple[Any, Any, dict[str, Any]]:
+        """Generate (X_syn, y_syn, metadata) for one archetype from base dataset (X, y)."""
+
+
+@runtime_checkable
 class MetricEvaluatorPort(Protocol):
     """Port computing unified normalized [0, 1] / MCC [-1, 1] evaluation metrics."""
 
@@ -188,6 +207,28 @@ class ResultPersistencePort(Protocol):
     ) -> dict[str, str]:
         """Persist RQ2 folds and statistic tables for a stressor; return saved file paths."""
 
+    def save_rq3_results(
+        self,
+        *,
+        run_dir: str,
+        archetype: str,
+        setup_metadata: dict[str, Any],
+        unit_results: Sequence[RQ3UnitResult],
+        kfold_summaries: Sequence[ModelKFoldSummary],
+        total_summaries: Sequence[DatasetModelSummary],
+        statistical_reports: Sequence[StatisticalTestReport],
+    ) -> dict[str, str]:
+        """Persist RQ3 folds and statistic tables for one synthetic archetype; return saved file paths."""
+
+    def save_rq3_cross_archetype_summary(
+        self,
+        *,
+        run_dir: str,
+        setup_metadata: dict[str, Any],
+        archetype_summaries: Sequence[RQ3ArchetypeSummary],
+    ) -> dict[str, str]:
+        """Persist unified cross-archetype comparison tables under summary/; return saved file paths."""
+
 
 @runtime_checkable
 class ReportingPort(Protocol):
@@ -211,3 +252,12 @@ class ReportingPort(Protocol):
         statistical_reports: Sequence[StatisticalTestReport],
     ) -> dict[str, str]:
         """Render RQ2 degradation curves and high-stress CD diagrams; return saved figure paths."""
+
+    def render_rq3_figures(
+        self,
+        *,
+        figures_dir: str,
+        archetype_summaries: Sequence[RQ3ArchetypeSummary],
+        statistical_reports_by_archetype: dict[str, Sequence[StatisticalTestReport]],
+    ) -> dict[str, str]:
+        """Render RQ3 radar charts, grouped bars, heatmaps, and per-archetype CD diagrams."""

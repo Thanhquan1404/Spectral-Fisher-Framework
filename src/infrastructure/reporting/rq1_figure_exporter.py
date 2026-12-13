@@ -17,7 +17,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-from src.domain.entities.experiment_results import DatasetModelSummary, StatisticalTestReport
+from src.domain.entities.experiment_results import (
+    DatasetModelSummary,
+    RQ2NoiseLevelSummary,
+    RQ3ArchetypeSummary,
+    StatisticalTestReport,
+)
 
 @dataclass(frozen=True)
 class MetricSpec:
@@ -314,6 +319,15 @@ class MatplotlibRQ1FigureExporter:
         stressor_name: str,
         noise_summaries: Sequence[Any],
         statistical_reports: Sequence[Any],
+    ) -> dict[str, str]:
+        return {}
+
+    def render_rq3_figures(
+        self,
+        *,
+        figures_dir: str,
+        archetype_summaries: Sequence[RQ3ArchetypeSummary],
+        statistical_reports_by_archetype: dict[str, Sequence[StatisticalTestReport]],
     ) -> dict[str, str]:
         return {}
         

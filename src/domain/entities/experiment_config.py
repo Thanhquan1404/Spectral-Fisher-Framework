@@ -32,6 +32,7 @@ class HardwareProfile:
     gpu_thermal_soft_limit_c: float = 83.0
     gpu_thermal_hard_limit_c: float = 90.0
     clear_cuda_cache_every_n_units: int = 25
+    allow_tf32: bool = False
 
     def __post_init__(self) -> None:
         if not self.name:
