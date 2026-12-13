@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import platform
+import subprocess
 from typing import Any, Mapping
 
 from src.domain.entities.experiment_config import HardwareProfile
@@ -50,6 +51,93 @@ def _detect_host_ram_gb() -> float | None:
         return round(float(psutil.virtual_memory().total) / (1024.0 ** 3), 2)
     except Exception:
         return None
+
+
+def _detect_cpu_brand() -> str | None:
+    """Best-effort CPU model brand string across macOS, Linux, and Windows."""
+    sys_name = platform.system()
+    try:
+        if sys_name == "Darwin":
+            out = subprocess.check_output(
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=0.5,
+            ).strip()
+            if out:
+                return out
+        elif sys_name == "Linux":
+            cpuinfo = "/proc/cpuinfo"
+            if os.path.exists(cpuinfo):
+                with open(cpuinfo, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        if line.lower().startswith("model name"):
+                            parts = line.split(":", 1)
+                            if len(parts) == 2 and parts[1].strip():
+                                return parts[1].strip()
+        elif sys_name == "Windows":
+            try:
+                import winreg  # type: ignore[import-not-found]
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                ) as key:
+                    val, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+                    if str(val).strip():
+                        return str(val).strip()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    proc = platform.processor().strip()
+    return proc or None
+
+
+def _detect_cpu_physical_cores() -> int | None:
+    try:
+        import psutil
+        return psutil.cpu_count(logical=False)
+    except Exception:
+        return None
+
+
+def _detect_library_versions() -> dict[str, str | None]:
+    """Collect installed runtime versions for reproducibility declarations."""
+    libs = ("numpy", "scipy", "sklearn", "pyod", "torch", "faiss", "psutil")
+    versions: dict[str, str | None] = {}
+    for mod_name in libs:
+        try:
+            mod = __import__(mod_name)
+            versions[mod_name] = str(getattr(mod, "__version__", "unknown"))
+        except Exception:
+            versions[mod_name] = None
+    return versions
+
+
+def resolve_host_tag(
+    explicit_tag: str | None = None,
+    probe: Mapping[str, Any] | None = None,
+) -> str:
+    """Resolve a human-readable host identifier tag for multi-host experiment tracking."""
+    if explicit_tag and explicit_tag.strip():
+        return explicit_tag.strip()
+    runtime = dict(probe) if probe is not None else probe_runtime_hardware()
+    os_name = str(runtime.get("os_name") or platform.system()).lower()
+    if runtime.get("cuda_available") and runtime.get("cuda_device_name"):
+        gpu_slug = (
+            str(runtime["cuda_device_name"])
+            .lower()
+            .replace("nvidia", "")
+            .replace("geforce", "")
+            .replace("tesla", "")
+            .strip()
+            .replace(" ", "_")
+        )
+        gpu_slug = "_".join(tok for tok in gpu_slug.split("_") if tok)
+        return f"{os_name}_{gpu_slug or 'cuda'}"
+    if runtime.get("mps_available"):
+        return f"{os_name}_mps"
+    return f"{os_name}_cpu"
 
 
 def probe_runtime_hardware(
@@ -176,6 +264,14 @@ def collect_hardware_declaration(
     gpu_vram = runtime_probe.get("cuda_vram_gb")
     gpu_cc = runtime_probe.get("cuda_compute_capability")
     cuda_ver = runtime_probe.get("cuda_version")
+    cpu_brand = _detect_cpu_brand()
+    cpu_physical = _detect_cpu_physical_cores()
+    lib_versions = _detect_library_versions()
+    thread_env = {
+        k: os.environ.get(k)
+        for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+        if os.environ.get(k) is not None
+    }
 
     details: dict[str, Any] = {
         "profile_name": profile.name,
@@ -193,7 +289,10 @@ def collect_hardware_declaration(
         "allow_tf32": profile.allow_tf32,
         "os_name": os_name,
         "os_release": os_release,
+        "os_platform": platform.platform(),
         "python_version": py_ver,
+        "cpu_brand": cpu_brand,
+        "cpu_physical_cores": cpu_physical,
         "cpu_count": cpu_count,
         "host_ram_gb": host_ram,
         "cuda_available": bool(runtime_probe.get("cuda_available")),
@@ -201,6 +300,8 @@ def collect_hardware_declaration(
         "gpu_vram_gb": gpu_vram,
         "gpu_compute_capability": gpu_cc,
         "cuda_version": cuda_ver,
+        "library_versions": lib_versions,
+        "thread_env": thread_env,
     }
 
     # Generate academic experimental setup declaration string

@@ -22,7 +22,17 @@ from src.domain.entities.experiment_results import (
     RQ2UnitResult,
     RQ3ArchetypeSummary,
     RQ3UnitResult,
+    RQ4CrossHostCalibration,
+    RQ4ModelEfficiencySummary,
+    RQ4ScaleSummary,
+    RQ4ScalingExponent,
+    RQ4UnitResult,
     StatisticalTestReport,
+)
+from src.infrastructure.reporting.rq4_latex_formatter import (
+    build_environment_protocol_docs,
+    build_rq4a_latex_table,
+    build_rq4b_latex_table,
 )
 
 
@@ -1049,4 +1059,363 @@ class FileExperimentResultStore:
         meta_path.write_text(json.dumps(setup_metadata, indent=2), encoding="utf-8")
         artifacts["setup_metadata_json"] = str(meta_path)
         artifacts["summary_figures_dir"] = str(figs_dir)
+        return artifacts
+
+    def save_rq4_results(
+        self,
+        *,
+        run_dir: str,
+        rq4_mode: str,
+        setup_metadata: dict[str, Any],
+        unit_results: Sequence[RQ4UnitResult],
+        scale_summaries: Sequence[RQ4ScaleSummary],
+        efficiency_summaries: Sequence[RQ4ModelEfficiencySummary] = (),
+        scaling_exponents: Sequence[RQ4ScalingExponent] = (),
+        cross_host_calibrations: Sequence[RQ4CrossHostCalibration] = (),
+    ) -> dict[str, str]:
+        """Persist RQ4 folds CSVs, statistical summaries, scaling exponents, and LaTeX/protocol snippets."""
+        root = Path(run_dir)
+        folds_dir = root / "folds"
+        stat_dir = root / "statistic"
+        figures_dir = stat_dir / "figures"
+        folds_dir.mkdir(parents=True, exist_ok=True)
+        figures_dir.mkdir(parents=True, exist_ok=True)
+
+        artifacts: dict[str, str] = {}
+
+        # 1. Per-model raw fold/repeat results
+        by_model: dict[str, list[RQ4UnitResult]] = defaultdict(list)
+        for u in unit_results:
+            by_model[u.model_name].append(u)
+
+        fold_fields = [
+            "run_id",
+            "rq4_mode",
+            "dataset",
+            "sample_size",
+            "n_train_samples",
+            "n_test_samples",
+            "n_features",
+            "model",
+            "model_family",
+            "deterministic",
+            "kfold",
+            "repeat_index",
+            "seed",
+            "host_tag",
+            "execution_device",
+            "status",
+            "threshold",
+            "aucroc",
+            "aucpr",
+            "accuracy",
+            "mcc",
+            "f1",
+            "precision",
+            "recall",
+            "time_train",
+            "time_test",
+            "time_total",
+            "peak_memory_mb",
+            "memory_delta_mb",
+            "peak_memory_delta_mb",
+            "peak_vram_mb",
+            "train_throughput_sps",
+            "test_throughput_sps",
+            "error_message",
+        ]
+        for model_name, units in sorted(by_model.items()):
+            rows = []
+            for u in units:
+                m = u.metrics
+                r = u.resources
+                rows.append(
+                    {
+                        "run_id": u.run_id,
+                        "rq4_mode": u.rq4_mode,
+                        "dataset": u.dataset_name,
+                        "sample_size": u.sample_size,
+                        "n_train_samples": u.n_train_samples,
+                        "n_test_samples": u.n_test_samples,
+                        "n_features": u.n_features,
+                        "model": u.model_name,
+                        "model_family": u.model_family,
+                        "deterministic": u.deterministic,
+                        "kfold": u.fold_index,
+                        "repeat_index": u.repeat_index,
+                        "seed": u.seed,
+                        "host_tag": u.host_tag,
+                        "execution_device": u.execution_device,
+                        "status": u.status,
+                        "threshold": _fmt(u.threshold),
+                        "aucroc": _fmt(m.aucroc if m else None),
+                        "aucpr": _fmt(m.aucpr if m else None),
+                        "accuracy": _fmt(m.accuracy if m else None),
+                        "mcc": _fmt(m.mcc if m else None),
+                        "f1": _fmt(m.f1 if m else None),
+                        "precision": _fmt(m.precision if m else None),
+                        "recall": _fmt(m.recall if m else None),
+                        "time_train": _fmt(r.time_train if r else None),
+                        "time_test": _fmt(r.time_test if r else None),
+                        "time_total": _fmt(r.time_total if r else None),
+                        "peak_memory_mb": _fmt(r.peak_memory_mb if r else None, decimals=3),
+                        "memory_delta_mb": _fmt(r.memory_delta_mb if r else None, decimals=3),
+                        "peak_memory_delta_mb": _fmt(r.peak_memory_delta_mb if r else None, decimals=3),
+                        "peak_vram_mb": _fmt(r.peak_vram_mb if r else None, decimals=3),
+                        "train_throughput_sps": _fmt(r.train_throughput_sps if r else None, decimals=2),
+                        "test_throughput_sps": _fmt(r.test_throughput_sps if r else None, decimals=2),
+                        "error_message": u.error_message or "",
+                    }
+                )
+            csv_path = folds_dir / f"{model_name}_rq4_{rq4_mode}.csv"
+            self._write_csv(csv_path, fold_fields, rows)
+            artifacts[f"folds_{model_name}"] = str(csv_path)
+
+        # 2. Scale / per-dataset summary CSV
+        scale_fields = [
+            "dataset",
+            "sample_size",
+            "n_train_samples",
+            "n_test_samples",
+            "n_features",
+            "model",
+            "model_family",
+            "host_tag",
+            "execution_device",
+            "n_runs_ok",
+            "n_runs_total",
+            "failure_status",
+            "time_train_mean",
+            "time_train_std",
+            "time_train_median",
+            "time_train_iqr",
+            "time_test_mean",
+            "time_test_std",
+            "time_test_median",
+            "time_test_iqr",
+            "time_total_mean",
+            "time_total_std",
+            "peak_memory_mb_mean",
+            "peak_memory_mb_std",
+            "memory_delta_mb_mean",
+            "peak_memory_delta_mb_mean",
+            "peak_memory_delta_mb_std",
+            "peak_vram_mb_mean",
+            "train_throughput_sps_mean",
+            "test_throughput_sps_mean",
+            "aucroc_mean",
+            "aucroc_std",
+            "aucpr_mean",
+            "aucpr_std",
+            "f1_mean",
+            "recall_mean",
+        ]
+        scale_rows = [
+            {
+                "dataset": s.dataset_name,
+                "sample_size": s.sample_size,
+                "n_train_samples": s.n_train_samples,
+                "n_test_samples": s.n_test_samples,
+                "n_features": s.n_features,
+                "model": s.model_name,
+                "model_family": s.model_family,
+                "host_tag": s.host_tag,
+                "execution_device": s.execution_device,
+                "n_runs_ok": s.n_runs_ok,
+                "n_runs_total": s.n_runs_total,
+                "failure_status": s.failure_status or "",
+                "time_train_mean": _fmt(s.time_train_mean),
+                "time_train_std": _fmt(s.time_train_std),
+                "time_train_median": _fmt(s.time_train_median),
+                "time_train_iqr": _fmt(s.time_train_iqr),
+                "time_test_mean": _fmt(s.time_test_mean),
+                "time_test_std": _fmt(s.time_test_std),
+                "time_test_median": _fmt(s.time_test_median),
+                "time_test_iqr": _fmt(s.time_test_iqr),
+                "time_total_mean": _fmt(s.time_total_mean),
+                "time_total_std": _fmt(s.time_total_std),
+                "peak_memory_mb_mean": _fmt(s.peak_memory_mb_mean, decimals=3),
+                "peak_memory_mb_std": _fmt(s.peak_memory_mb_std, decimals=3),
+                "memory_delta_mb_mean": _fmt(s.memory_delta_mb_mean, decimals=3),
+                "peak_memory_delta_mb_mean": _fmt(s.peak_memory_delta_mb_mean, decimals=3),
+                "peak_memory_delta_mb_std": _fmt(s.peak_memory_delta_mb_std, decimals=3),
+                "peak_vram_mb_mean": _fmt(s.peak_vram_mb_mean, decimals=3),
+                "train_throughput_sps_mean": _fmt(s.train_throughput_sps_mean, decimals=2),
+                "test_throughput_sps_mean": _fmt(s.test_throughput_sps_mean, decimals=2),
+                "aucroc_mean": _fmt(s.aucroc_mean),
+                "aucroc_std": _fmt(s.aucroc_std),
+                "aucpr_mean": _fmt(s.aucpr_mean),
+                "aucpr_std": _fmt(s.aucpr_std),
+                "f1_mean": _fmt(s.f1_mean),
+                "recall_mean": _fmt(s.recall_mean),
+            }
+            for s in scale_summaries
+        ]
+        scale_filename = (
+            "rq4b_donors_scale_summary.csv"
+            if rq4_mode == "donors_ladder"
+            else "rq4a_dataset_model_summary.csv"
+        )
+        scale_path = stat_dir / scale_filename
+        self._write_csv(scale_path, scale_fields, scale_rows)
+        artifacts["scale_summary_csv"] = str(scale_path)
+
+        # 3. RQ4A efficiency summary CSV & LaTeX table
+        if efficiency_summaries:
+            eff_fields = [
+                "model",
+                "model_family",
+                "host_tag",
+                "execution_device",
+                "n_datasets",
+                "n_runs_ok",
+                "time_train_mean",
+                "time_train_std",
+                "time_test_mean",
+                "time_test_std",
+                "time_total_mean",
+                "time_total_std",
+                "peak_memory_mb_mean",
+                "memory_delta_mb_mean",
+                "peak_memory_delta_mb_mean",
+                "peak_vram_mb_mean",
+                "train_throughput_sps_mean",
+                "test_throughput_sps_mean",
+                "train_speedup_vs_ref",
+                "test_speedup_vs_ref",
+                "aucroc_mean",
+                "aucpr_mean",
+                "is_pareto_aucroc",
+                "is_pareto_aucpr",
+            ]
+            eff_rows = [
+                {
+                    "model": e.model_name,
+                    "model_family": e.model_family,
+                    "host_tag": e.host_tag,
+                    "execution_device": e.execution_device,
+                    "n_datasets": e.n_datasets,
+                    "n_runs_ok": e.n_runs_ok,
+                    "time_train_mean": _fmt(e.time_train_mean),
+                    "time_train_std": _fmt(e.time_train_std),
+                    "time_test_mean": _fmt(e.time_test_mean),
+                    "time_test_std": _fmt(e.time_test_std),
+                    "time_total_mean": _fmt(e.time_total_mean),
+                    "time_total_std": _fmt(e.time_total_std),
+                    "peak_memory_mb_mean": _fmt(e.peak_memory_mb_mean, decimals=3),
+                    "memory_delta_mb_mean": _fmt(e.memory_delta_mb_mean, decimals=3),
+                    "peak_memory_delta_mb_mean": _fmt(e.peak_memory_delta_mb_mean, decimals=3),
+                    "peak_vram_mb_mean": _fmt(e.peak_vram_mb_mean, decimals=3),
+                    "train_throughput_sps_mean": _fmt(e.train_throughput_sps_mean, decimals=2),
+                    "test_throughput_sps_mean": _fmt(e.test_throughput_sps_mean, decimals=2),
+                    "train_speedup_vs_ref": _fmt(e.train_speedup_vs_ref, decimals=3),
+                    "test_speedup_vs_ref": _fmt(e.test_speedup_vs_ref, decimals=3),
+                    "aucroc_mean": _fmt(e.aucroc_mean),
+                    "aucpr_mean": _fmt(e.aucpr_mean),
+                    "is_pareto_aucroc": e.is_pareto_aucroc,
+                    "is_pareto_aucpr": e.is_pareto_aucpr,
+                }
+                for e in efficiency_summaries
+            ]
+            eff_path = stat_dir / "rq4a_model_efficiency_summary.csv"
+            self._write_csv(eff_path, eff_fields, eff_rows)
+            artifacts["efficiency_summary_csv"] = str(eff_path)
+
+            eff_tex = build_rq4a_latex_table(efficiency_summaries, setup_metadata)
+            eff_tex_path = stat_dir / "rq4a_efficiency_table.tex"
+            eff_tex_path.write_text(eff_tex, encoding="utf-8")
+            artifacts["rq4a_efficiency_tex"] = str(eff_tex_path)
+
+        # 4. RQ4B scaling exponents CSV & LaTeX table
+        if scaling_exponents:
+            exp_fields = [
+                "model",
+                "model_family",
+                "phase",
+                "alpha",
+                "intercept_log10",
+                "r_squared",
+                "n_points_fitted",
+                "max_completed_size",
+                "breakdown_size",
+                "breakdown_reason",
+            ]
+            exp_rows = [
+                {
+                    "model": ex.model_name,
+                    "model_family": ex.model_family,
+                    "phase": ex.phase,
+                    "alpha": _fmt(ex.alpha, decimals=4),
+                    "intercept_log10": _fmt(ex.intercept_log10, decimals=4),
+                    "r_squared": _fmt(ex.r_squared, decimals=4),
+                    "n_points_fitted": ex.n_points_fitted,
+                    "max_completed_size": ex.max_completed_size if ex.max_completed_size is not None else "",
+                    "breakdown_size": ex.breakdown_size if ex.breakdown_size is not None else "",
+                    "breakdown_reason": ex.breakdown_reason or "",
+                }
+                for ex in scaling_exponents
+            ]
+            exp_path = stat_dir / "rq4b_scaling_exponents.csv"
+            self._write_csv(exp_path, exp_fields, exp_rows)
+            artifacts["scaling_exponents_csv"] = str(exp_path)
+
+        if rq4_mode == "donors_ladder" and scale_summaries:
+            b_tex = build_rq4b_latex_table(scale_summaries, scaling_exponents, setup_metadata)
+            b_tex_path = stat_dir / "rq4b_scalability_table.tex"
+            b_tex_path.write_text(b_tex, encoding="utf-8")
+            artifacts["rq4b_scalability_tex"] = str(b_tex_path)
+
+        # 5. Cross-host calibration table
+        if cross_host_calibrations:
+            cal_fields = [
+                "model",
+                "rq4_mode",
+                "dataset",
+                "sample_size",
+                "host_a",
+                "host_b",
+                "host_a_train_sec",
+                "host_b_train_sec",
+                "train_ratio_a_over_b",
+                "host_a_test_sec",
+                "host_b_test_sec",
+                "test_ratio_a_over_b",
+            ]
+            cal_rows = [
+                {
+                    "model": c.model_name,
+                    "rq4_mode": c.rq4_mode,
+                    "dataset": c.dataset_name,
+                    "sample_size": c.sample_size,
+                    "host_a": c.host_a,
+                    "host_b": c.host_b,
+                    "host_a_train_sec": _fmt(c.host_a_train_sec),
+                    "host_b_train_sec": _fmt(c.host_b_train_sec),
+                    "train_ratio_a_over_b": _fmt(c.train_ratio_a_over_b, decimals=4),
+                    "host_a_test_sec": _fmt(c.host_a_test_sec),
+                    "host_b_test_sec": _fmt(c.host_b_test_sec),
+                    "test_ratio_a_over_b": _fmt(c.test_ratio_a_over_b, decimals=4),
+                }
+                for c in cross_host_calibrations
+            ]
+            cal_path = stat_dir / "rq4_cross_host_calibration.csv"
+            self._write_csv(cal_path, cal_fields, cal_rows)
+            artifacts["cross_host_calibration_csv"] = str(cal_path)
+
+        # 6. Environment & run-count protocol docs
+        env_md, env_tex = build_environment_protocol_docs(
+            setup_metadata, cross_host_calibrations=cross_host_calibrations
+        )
+        env_md_path = stat_dir / "rq4_environment_protocol.md"
+        env_tex_path = stat_dir / "rq4_environment_protocol.tex"
+        env_md_path.write_text(env_md, encoding="utf-8")
+        env_tex_path.write_text(env_tex, encoding="utf-8")
+        artifacts["environment_protocol_md"] = str(env_md_path)
+        artifacts["environment_protocol_tex"] = str(env_tex_path)
+
+        # 7. Run metadata JSON
+        meta_path = root / "run_metadata.json"
+        meta_path.write_text(json.dumps(setup_metadata, indent=2), encoding="utf-8")
+        artifacts["run_metadata_json"] = str(meta_path)
+        artifacts["figures_dir"] = str(figures_dir)
         return artifacts

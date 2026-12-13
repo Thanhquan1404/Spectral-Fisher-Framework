@@ -1,21 +1,35 @@
-# RQ4: Runtime & memory scalability across multi-run latency and 11_donors sample ladder.
+# RQ4: Computational efficiency (19/47 datasets capped at 10k) and 11_donors sample ladder (10k to 500k).
 scenario_name: "rq4_scalability"
 rq_id: "RQ4"
-description: "Measure train/inference latency across 19 datasets and sample-size scaling up to N=500k on 11_donors."
+description: "Measure train/inference latency, throughput, true peak RAM/VRAM, and detection resilience across 19/47 datasets (max 10k) and 11_donors sample ladder (10k to 500k)."
 
 metrics:
   - "train_time_sec"
   - "inference_time_sec"
+  - "total_time_sec"
   - "peak_rss_mb"
+  - "memory_delta_mb"
+  - "peak_memory_delta_mb"
+  - "peak_vram_mb"
+  - "train_throughput_sps"
+  - "test_throughput_sps"
   - "roc_auc"
   - "pr_auc"
 
 options:
-  timing_repeats: 5
+  rq4_mode: "donors_ladder"         # "dataset_efficiency" | "donors_ladder"
+  timing_repeats: 5                 # 5 repeats x 5 folds = 25 timed runs per model & dataset/size
+  warmup_runs: 1                    # 1 untimed warmup pass before timed measurement
   track_memory_mb: true
-  warmup_runs: 1
+  rss_poll_interval_ms: 15.0        # Background RSS polling interval for true transient peak
+  fit_timeout_sec: 600.0            # Per-unit fit timeout guard in seconds (null disables)
+  predict_timeout_sec: 300.0        # Per-unit inference timeout guard in seconds (null disables)
+  skip_larger_on_failure: true      # On TIMEOUT/OOM at size N_k, auto-skip N > N_k for that model
+  isolate_subprocess_min_samples: 10000  # Uniform clean-heap spawn worker isolation across the entire 10k..500k Donors ladder
+  disable_batched_gpu: true         # Strict 1-model isolation for accurate RQ4 profiling
   donors_subset_sizes:
     - 10000
+    - 25000
     - 50000
     - 100000
     - 150000

@@ -82,17 +82,25 @@ class EvaluationMetrics:
 
 @dataclass(frozen=True)
 class UnitResourceMetrics:
-    """Measured runtime and RSS memory consumption for one fit+evaluation unit."""
+    """Measured runtime and RSS/VRAM memory consumption for one fit+evaluation unit."""
 
     time_train: float
     time_test: float
     time_total: float
     peak_memory_mb: float
     memory_delta_mb: float
+    peak_memory_delta_mb: float | None = None
+    peak_vram_mb: float | None = None
+    train_throughput_sps: float | None = None
+    test_throughput_sps: float | None = None
 
     def __post_init__(self) -> None:
         if min(self.time_train, self.time_test, self.time_total, self.peak_memory_mb) < 0.0:
             raise ValueError("Times and peak_memory_mb must be non-negative.")
+        if self.peak_memory_delta_mb is not None and self.peak_memory_delta_mb < 0.0:
+            raise ValueError("peak_memory_delta_mb must be non-negative when set.")
+        if self.peak_vram_mb is not None and self.peak_vram_mb < 0.0:
+            raise ValueError("peak_vram_mb must be non-negative when set.")
 
 
 @dataclass(frozen=True)
@@ -460,4 +468,199 @@ class RQ3RunSummary:
     failed_units: int
     archetype_summaries: tuple[RQ3ArchetypeSummary, ...] = ()
     statistical_reports: tuple[StatisticalTestReport, ...] = ()
+    artifact_paths: dict[str, str] = field(default_factory=dict)
+
+
+_VALID_RQ4_MODES: tuple[str, ...] = ("dataset_efficiency", "donors_ladder")
+_VALID_RQ4_STATUSES: tuple[str, ...] = (
+    "OK",
+    "FAILED",
+    "OOM",
+    "TIMEOUT",
+    "SKIPPED_AFTER_FAILURE",
+)
+
+
+@dataclass(frozen=True)
+class RQ4UnitResult:
+    """Raw outcome of one (dataset, sample_size, model, fold, repeat, seed) RQ4 execution unit."""
+
+    run_id: str
+    rq4_mode: str
+    dataset_name: str
+    sample_size: int
+    n_train_samples: int
+    n_test_samples: int
+    n_features: int
+    model_name: str
+    model_family: str
+    deterministic: bool
+    fold_index: int
+    repeat_index: int
+    seed: int
+    host_tag: str = "default"
+    execution_device: str = "cpu"
+    threshold: float | None = None
+    metrics: EvaluationMetrics | None = None
+    resources: UnitResourceMetrics | None = None
+    status: str = "OK"
+    error_message: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.rq4_mode not in _VALID_RQ4_MODES:
+            raise ValueError(
+                f"RQ4UnitResult.rq4_mode must be one of {_VALID_RQ4_MODES}, got {self.rq4_mode!r}."
+            )
+        if self.status not in _VALID_RQ4_STATUSES:
+            raise ValueError(
+                f"RQ4UnitResult.status must be one of {_VALID_RQ4_STATUSES}, got {self.status!r}."
+            )
+        if self.fold_index < 1 or self.repeat_index < 1:
+            raise ValueError("RQ4UnitResult.fold_index and repeat_index must be >= 1.")
+        if self.sample_size < 1:
+            raise ValueError("RQ4UnitResult.sample_size must be >= 1.")
+
+
+@dataclass(frozen=True)
+class RQ4ScaleSummary:
+    """Aggregated timing, memory, throughput, and detection stats over (dataset, sample_size, model)."""
+
+    dataset_name: str
+    sample_size: int
+    n_train_samples: int
+    n_test_samples: int
+    n_features: int
+    model_name: str
+    model_family: str
+    host_tag: str
+    execution_device: str
+    n_runs_ok: int
+    n_runs_total: int
+    failure_status: str | None
+    time_train_mean: float | None
+    time_train_std: float | None
+    time_train_median: float | None
+    time_train_iqr: float | None
+    time_test_mean: float | None
+    time_test_std: float | None
+    time_test_median: float | None
+    time_test_iqr: float | None
+    time_total_mean: float | None
+    time_total_std: float | None
+    peak_memory_mb_mean: float | None
+    peak_memory_mb_std: float | None
+    memory_delta_mb_mean: float | None
+    peak_memory_delta_mb_mean: float | None
+    peak_memory_delta_mb_std: float | None
+    peak_vram_mb_mean: float | None
+    train_throughput_sps_mean: float | None
+    test_throughput_sps_mean: float | None
+    aucroc_mean: float | None
+    aucroc_std: float | None
+    aucpr_mean: float | None
+    aucpr_std: float | None
+    f1_mean: float | None
+    recall_mean: float | None
+
+
+@dataclass(frozen=True)
+class RQ4ScalingExponent:
+    """Empirical log-log scaling fit T(N) ~ c * N^alpha and breakdown point on 11_donors."""
+
+    model_name: str
+    model_family: str
+    phase: str
+    alpha: float | None
+    intercept_log10: float | None
+    r_squared: float | None
+    n_points_fitted: int
+    max_completed_size: int | None
+    breakdown_size: int | None
+    breakdown_reason: str | None
+
+
+@dataclass(frozen=True)
+class RQ4ModelEfficiencySummary:
+    """Cross-dataset computational efficiency & accuracy summary for RQ4A (19 or 47 datasets)."""
+
+    model_name: str
+    model_family: str
+    host_tag: str
+    execution_device: str
+    n_datasets: int
+    n_runs_ok: int
+    time_train_mean: float
+    time_train_std: float
+    time_test_mean: float
+    time_test_std: float
+    time_total_mean: float
+    time_total_std: float
+    peak_memory_mb_mean: float
+    memory_delta_mb_mean: float
+    peak_memory_delta_mb_mean: float
+    peak_vram_mb_mean: float | None
+    train_throughput_sps_mean: float
+    test_throughput_sps_mean: float
+    train_speedup_vs_ref: float | None
+    test_speedup_vs_ref: float | None
+    aucroc_mean: float | None
+    aucpr_mean: float | None
+    is_pareto_aucroc: bool = False
+    is_pareto_aucpr: bool = False
+
+
+@dataclass(frozen=True)
+class RQ4CrossHostCalibration:
+    """Comparison of a shared anchor model (e.g. SFF_OD) measured across two execution hosts."""
+
+    model_name: str
+    rq4_mode: str
+    dataset_name: str
+    sample_size: int
+    host_a: str
+    host_b: str
+    host_a_train_sec: float
+    host_b_train_sec: float
+    train_ratio_a_over_b: float
+    host_a_test_sec: float
+    host_b_test_sec: float
+    test_ratio_a_over_b: float
+
+
+@dataclass(frozen=True)
+class UnitExecutionOutcome:
+    """Result of executing one isolated fit+predict+evaluate unit (in-process or subprocess)."""
+
+    status: str
+    execution_device: str = "cpu"
+    threshold: float | None = None
+    metrics: EvaluationMetrics | None = None
+    resources: UnitResourceMetrics | None = None
+    error_message: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in _VALID_RQ4_STATUSES:
+            raise ValueError(
+                f"UnitExecutionOutcome.status must be one of {_VALID_RQ4_STATUSES}, got {self.status!r}."
+            )
+
+
+@dataclass(frozen=True)
+class RQ4RunSummary:
+    """Final return object summarizing one complete RQ4 execution."""
+
+    run_id: str
+    rq_id: str
+    rq4_mode: str
+    preset_name: str | None
+    output_dir: str
+    total_units: int
+    succeeded_units: int
+    failed_units: int
+    oom_units: int = 0
+    timeout_units: int = 0
+    skipped_units: int = 0
+    scale_summaries: tuple[RQ4ScaleSummary, ...] = ()
+    efficiency_summaries: tuple[RQ4ModelEfficiencySummary, ...] = ()
+    scaling_exponents: tuple[RQ4ScalingExponent, ...] = ()
     artifact_paths: dict[str, str] = field(default_factory=dict)

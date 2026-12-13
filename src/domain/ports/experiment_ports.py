@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
+from src.domain.entities.experiment_config import HardwareProfile, ModelSpec
 from src.domain.entities.experiment_results import (
     DataFold,
     DatasetModelSummary,
@@ -18,8 +19,14 @@ from src.domain.entities.experiment_results import (
     RQ2UnitResult,
     RQ3ArchetypeSummary,
     RQ3UnitResult,
+    RQ4CrossHostCalibration,
+    RQ4ModelEfficiencySummary,
+    RQ4ScaleSummary,
+    RQ4ScalingExponent,
+    RQ4UnitResult,
     StatisticalTestReport,
     SyntheticGenerationSpec,
+    UnitExecutionOutcome,
 )
 
 _T = TypeVar("_T")
@@ -159,6 +166,30 @@ class ResourceTrackerPort(Protocol):
 
 
 @runtime_checkable
+class UnitExecutionPort(Protocol):
+    """Port executing a single RQ4 model fit+score+evaluate unit with OOM/timeout isolation."""
+
+    def execute_unit(
+        self,
+        *,
+        spec: ModelSpec,
+        hardware: HardwareProfile,
+        seed: int,
+        X_train_normal: Any,
+        X_test: Any,
+        y_test: Any,
+        calibration_nu: float,
+        effective_processors: int,
+        fit_timeout_sec: float | None = None,
+        predict_timeout_sec: float | None = None,
+        poll_interval_ms: float = 15.0,
+        use_subprocess: bool = False,
+        is_warmup: bool = False,
+    ) -> UnitExecutionOutcome:
+        """Run fit + threshold calibration + decision_function + evaluation with safety guards."""
+
+
+@runtime_checkable
 class StatisticalTestPort(Protocol):
     """Port executing Friedman, Nemenyi CD, and Holm-Wilcoxon tests over dataset summaries."""
 
@@ -229,10 +260,24 @@ class ResultPersistencePort(Protocol):
     ) -> dict[str, str]:
         """Persist unified cross-archetype comparison tables under summary/; return saved file paths."""
 
+    def save_rq4_results(
+        self,
+        *,
+        run_dir: str,
+        rq4_mode: str,
+        setup_metadata: dict[str, Any],
+        unit_results: Sequence[RQ4UnitResult],
+        scale_summaries: Sequence[RQ4ScaleSummary],
+        efficiency_summaries: Sequence[RQ4ModelEfficiencySummary] = (),
+        scaling_exponents: Sequence[RQ4ScalingExponent] = (),
+        cross_host_calibrations: Sequence[RQ4CrossHostCalibration] = (),
+    ) -> dict[str, str]:
+        """Persist RQ4 folds, scale/efficiency summaries, exponents, and LaTeX/env snippets."""
+
 
 @runtime_checkable
 class ReportingPort(Protocol):
-    """Port generating RQ1 and RQ2 statistical visualization figures under statistic/figures/."""
+    """Port generating RQ1, RQ2, and RQ3 statistical visualization figures."""
 
     def render_rq1_figures(
         self,
@@ -261,3 +306,19 @@ class ReportingPort(Protocol):
         statistical_reports_by_archetype: dict[str, Sequence[StatisticalTestReport]],
     ) -> dict[str, str]:
         """Render RQ3 radar charts, grouped bars, heatmaps, and per-archetype CD diagrams."""
+
+
+@runtime_checkable
+class RQ4ReportingPort(Protocol):
+    """Port generating RQ4 scalability, memory, Pareto, and throughput figures."""
+
+    def render_rq4_figures(
+        self,
+        *,
+        figures_dir: str,
+        rq4_mode: str,
+        scale_summaries: Sequence[RQ4ScaleSummary],
+        efficiency_summaries: Sequence[RQ4ModelEfficiencySummary] = (),
+        scaling_exponents: Sequence[RQ4ScalingExponent] = (),
+    ) -> dict[str, str]:
+        """Render RQ4 temporal/memory/resilience scaling curves, Pareto frontier, and throughput bars."""
