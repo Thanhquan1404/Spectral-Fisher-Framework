@@ -79,3 +79,5 @@ def test_combine_rq3_runs_merges_two_runs(tmp_path: Path) -> None:
     assert set(res["models"]) == {"SFF_OD", "DRLAD"}
     assert (out_dir / "summary" / "archetype_model_summary.csv").is_file()
     assert (out_dir / "summary" / "figures" / "rq3_radar_aucpr.png").is_file()
+    assert (out_dir / "summary" / "figures" / "rq3_cd_grid_aucpr.png").is_file()
+    assert (out_dir / "summary" / "figures" / "rq3_cd_grid_aucroc.png").is_file()

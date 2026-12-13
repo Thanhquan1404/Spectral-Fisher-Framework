@@ -71,6 +71,6 @@ def test_rq3_figure_exporter_renders_radar_bar_heatmap_and_cd(tmp_path: Path) ->
     assert "rq3_radar_aucpr" in rendered
     assert "rq3_grouped_bar_aucpr" in rendered
     assert "rq3_heatmap_aucpr" in rendered
-    assert "rq3_cd_global_aucpr" in rendered
+    assert "rq3_cd_grid_aucpr" in rendered
     for path_str in rendered.values():
         assert Path(path_str).is_file()

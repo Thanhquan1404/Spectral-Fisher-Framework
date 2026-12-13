@@ -29,6 +29,7 @@ from src.domain.entities.experiment_results import (
     UnitResourceMetrics,
 )
 from src.infrastructure.persistence.experiment_result_store import FileExperimentResultStore
+from src.infrastructure.persistence.rq3_checkpoint_store import RQ3CheckpointStore
 from src.infrastructure.reporting.rq3_figure_exporter import MatplotlibRQ3FigureExporter
 from src.infrastructure.tracking.statistical_analyzer import ScipyStatisticalAnalyzer
 
@@ -50,6 +51,22 @@ def _resolve_archetype_dir(run_dir: Path, archetype: str) -> Path | None:
     if (nested / "folds").is_dir():
         return nested
     return None
+
+
+def _load_archetype_units_from_run(run_dir: Path, archetype: str) -> list[RQ3UnitResult]:
+    """Load RQ3UnitResult records from <run>/<arch>/folds/*.csv or fallback checkpoints."""
+    adir = _resolve_archetype_dir(run_dir, archetype)
+    if adir is not None:
+        units: list[RQ3UnitResult] = []
+        for csv_file in sorted((adir / "folds").glob("*.csv")):
+            units.extend(_load_rq3_units_from_csv(csv_file, archetype))
+        if units:
+            return units
+
+    ckpt_dir = run_dir / "checkpoints"
+    if (ckpt_dir / f"{archetype}_units.jsonl").is_file():
+        return list(RQ3CheckpointStore(ckpt_dir).load_completed_units(archetype).values())
+    return []
 
 
 def _load_rq3_units_from_csv(csv_path: Path, archetype: str) -> list[RQ3UnitResult]:
@@ -127,18 +144,28 @@ def combine_rq3_runs(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     for arch in archetypes:
-        arch_dirs = [d for r in run_dirs if (d := _resolve_archetype_dir(Path(r), arch)) is not None]
-        if not arch_dirs:
-            continue
-
         by_key: dict[tuple[str, str, int, int], RQ3UnitResult] = {}
-        for adir in arch_dirs:
-            for csv_file in sorted((adir / "folds").glob("*.csv")):
-                for unit in _load_rq3_units_from_csv(csv_file, arch):
-                    key = (unit.dataset_name, unit.model_name, unit.fold_index, unit.seed)
-                    existing = by_key.get(key)
-                    if existing is None or (existing.status != "OK" and unit.status == "OK"):
+        source_dirs_used: list[str] = []
+        duplicates_skipped = 0
+
+        for r in run_dirs:
+            r_path = Path(r)
+            loaded_units = _load_archetype_units_from_run(r_path, arch)
+            if not loaded_units:
+                continue
+            source_dirs_used.append(str(r_path))
+            for unit in loaded_units:
+                key = (unit.dataset_name, unit.model_name, unit.fold_index, unit.seed)
+                existing = by_key.get(key)
+                if existing is not None:
+                    if existing.status != "OK" and unit.status == "OK":
                         by_key[key] = unit
+                    duplicates_skipped += 1
+                    continue
+                by_key[key] = unit
+
+        if not by_key:
+            continue
 
         arch_units = list(by_key.values())
         ok_units = [u for u in arch_units if u.status == "OK" and u.metrics is not None]
@@ -150,6 +177,12 @@ def combine_rq3_runs(
             ds_by_model.setdefault(u.model_name, set()).add(u.dataset_name)
         common_ds = sorted(set.intersection(*(ds_by_model[m] for m in ds_by_model)))
         common_set = set(common_ds)
+
+        print(
+            f"[combine_rq3] Archetype={arch} | loaded={len(arch_units)} units "
+            f"(ok={len(ok_units)}, skipped_dups={duplicates_skipped}) | "
+            f"models={len(ds_by_model)} | common_datasets={len(common_ds)}"
+        )
 
         if common_datasets_only:
             arch_units = [u for u in arch_units if u.dataset_name in common_set]
@@ -173,7 +206,7 @@ def combine_rq3_runs(
         meta = {
             "rq_id": "RQ3",
             "archetype": arch,
-            "source_runs": [str(d) for d in arch_dirs],
+            "source_runs": source_dirs_used,
             "models": sorted({u.model_name for u in arch_units}),
             "datasets": sorted({u.dataset_name for u in arch_units}),
             "common_datasets_for_stats": common_ds,
@@ -217,6 +250,7 @@ def combine_rq3_runs(
             statistical_reports_by_archetype=reports_by_arch,
         )
         artifacts.update(rendered)
+        print(f"[combine_rq3] Rendered {len(rendered)} figures to {figs_dir}.")
 
     return {
         "output_dir": str(output_dir),
@@ -232,7 +266,16 @@ def build_parser() -> argparse.ArgumentParser:
         description="Combine multiple RQ3 runs into unified folds, statistics, cross-archetype tables, and figures."
     )
     parser.add_argument("--run-dirs", nargs="+", required=True, help="Source RQ3 run directories.")
-    parser.add_argument("--output-dir", default="outputs/RQ3/combined", help="Target output directory.")
+    parser.add_argument(
+        "--output-dir",
+        default=None,
+        help="Target output directory (default: outputs/RQ3/<run-id> or outputs/RQ3/combined).",
+    )
+    parser.add_argument(
+        "--run-id",
+        default="combined",
+        help="Combined run folder name under outputs/RQ3/ when --output-dir is omitted (default: combined).",
+    )
     parser.add_argument(
         "--archetypes",
         nargs="+",
@@ -249,9 +292,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    out_dir = (
+        Path(args.output_dir)
+        if args.output_dir is not None
+        else Path("outputs") / "RQ3" / args.run_id
+    )
     res = combine_rq3_runs(
         run_dirs=[Path(p) for p in args.run_dirs],
-        output_dir=Path(args.output_dir),
+        output_dir=out_dir,
         archetypes=args.archetypes,
         reference_model=args.reference_model,
         metrics=args.metrics,
