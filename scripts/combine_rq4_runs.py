@@ -50,6 +50,13 @@ def _opt_float(row: Any, key: str) -> float | None:
     return float(val)
 
 
+def _opt_int(row: Any, key: str) -> int | None:
+    val = row.get(key)
+    if val is None or pd.isna(val) or str(val).strip() == "":
+        return None
+    return int(float(val))
+
+
 def _load_rq4_units_from_csv(csv_path: Path) -> list[RQ4UnitResult]:
     df = pd.read_csv(csv_path)
     if df.empty:
@@ -80,6 +87,21 @@ def _load_rq4_units_from_csv(csv_path: Path) -> list[RQ4UnitResult]:
                 peak_vram_mb=_opt_float(row, "peak_vram_mb"),
                 train_throughput_sps=_opt_float(row, "train_throughput_sps"),
                 test_throughput_sps=_opt_float(row, "test_throughput_sps"),
+                baseline_rss_mb=_opt_float(row, "baseline_rss_mb"),
+                load_time_sec=_opt_float(row, "load_time_sec"),
+                load_peak_rss_mb=_opt_float(row, "load_peak_rss_mb"),
+                load_memory_delta_mb=_opt_float(row, "load_memory_delta_mb"),
+                fit_peak_rss_mb=_opt_float(row, "fit_peak_rss_mb"),
+                fit_memory_delta_mb=_opt_float(row, "fit_memory_delta_mb"),
+                fit_peak_memory_delta_mb=_opt_float(row, "fit_peak_memory_delta_mb"),
+                fit_peak_vram_mb=_opt_float(row, "fit_peak_vram_mb"),
+                predict_peak_rss_mb=_opt_float(row, "predict_peak_rss_mb"),
+                predict_memory_delta_mb=_opt_float(row, "predict_memory_delta_mb"),
+                predict_peak_memory_delta_mb=_opt_float(row, "predict_peak_memory_delta_mb"),
+                predict_peak_vram_mb=_opt_float(row, "predict_peak_vram_mb"),
+                worker_core_id=_opt_int(row, "worker_core_id"),
+                model_threads=_opt_int(row, "model_threads"),
+                concurrent_workers=_opt_int(row, "concurrent_workers"),
             )
         units.append(
             RQ4UnitResult(
@@ -157,6 +179,8 @@ def _merge_shard_group(
     warmup_vals: list[int] = []
     fit_timeouts: list[float] = []
     predict_timeouts: list[float] = []
+    execution_policies: dict[str, Any] = {}
+    parallel_calibrations: dict[str, Any] = {}
 
     for r_dir in run_dirs:
         r_path = Path(r_dir)
@@ -179,6 +203,11 @@ def _merge_shard_group(
             fit_timeouts.append(float(meta["fit_timeout_sec"]))
         if meta.get("predict_timeout_sec") is not None:
             predict_timeouts.append(float(meta["predict_timeout_sec"]))
+        h_label = str(meta.get("host_tag", r_path.name))
+        if isinstance(meta.get("execution_policy"), dict):
+            execution_policies[h_label] = meta["execution_policy"]
+        if isinstance(meta.get("parallel_calibration"), dict):
+            parallel_calibrations[h_label] = meta["parallel_calibration"]
 
         for unit in loaded:
             raw_all.append(unit)
@@ -203,6 +232,8 @@ def _merge_shard_group(
         "warmup_runs": max(warmup_vals) if warmup_vals else 1,
         "fit_timeout_sec": max(fit_timeouts) if fit_timeouts else None,
         "predict_timeout_sec": max(predict_timeouts) if predict_timeouts else None,
+        "execution_policies": execution_policies,
+        "parallel_calibrations": parallel_calibrations,
         "models": sorted({u.model_name for u in dedup_units}),
         "datasets": sorted({u.dataset_name for u in dedup_units}),
     }
@@ -300,7 +331,7 @@ def combine_rq4_runs(
         unified_figs = exporter.render_rq4_figures(
             figures_dir=str(output_dir / "figures"),
             rq4_mode="combined",
-            scale_summaries=rq4b_scale or rq4a_scale,
+            scale_summaries=tuple(rq4b_scale) + tuple(rq4a_scale),
             efficiency_summaries=rq4a_eff,
             scaling_exponents=rq4b_exp,
         )

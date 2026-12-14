@@ -44,6 +44,9 @@ def build_environment_protocol_docs(
     predict_timeout = setup_metadata.get("predict_timeout_sec")
     hosts: dict[str, dict[str, Any]] = dict(setup_metadata.get("hosts", {}))
     model_hosts: dict[str, str] = dict(setup_metadata.get("model_hosts", {}))
+    exec_policy = setup_metadata.get("execution_policy")
+    parallel_cal = setup_metadata.get("parallel_calibration")
+    parallel_cals = setup_metadata.get("parallel_calibrations", {})
 
     md_lines = [
         "# RQ4 Experimental Environment & Run-Count Protocol",
@@ -51,9 +54,24 @@ def build_environment_protocol_docs(
         f"- **Scenario Mode:** `{rq4_mode}`",
         f"- **Timed Runs per Setting:** `{n_splits}` stratified folds x `{timing_repeats}` repeats = **`{total_timed}` timed runs** (+ `{warmup_runs}` untimed warmup run)",
         f"- **Timeout Guards:** `fit_timeout_sec={fit_timeout}`, `predict_timeout_sec={predict_timeout}`",
-        "",
-        "## Execution Hosts",
     ]
+    if isinstance(exec_policy, dict):
+        md_lines.extend(
+            [
+                f"- **Execution Policy:** `{exec_policy.get('mode', 'adaptive_hybrid')}` (`model_threads={exec_policy.get('model_threads', 1)}`, `cpu_workers={exec_policy.get('resolved_cpu_workers', 1)}` for $N \\le {exec_policy.get('parallel_max_samples', 25000):,}$, strict `W=1` above; `heap_drift_recycle_mb={exec_policy.get('heap_drift_recycle_mb', 64.0)}`)",
+            ]
+        )
+    if isinstance(parallel_cal, dict):
+        md_lines.append(
+            f"- **Parallel Drift Calibration:** `status={parallel_cal.get('status')}` | `effective_workers={parallel_cal.get('effective_workers')}` | `drift_pct={parallel_cal.get('drift_pct')}` | {parallel_cal.get('notes', '')}"
+        )
+    elif isinstance(parallel_cals, dict) and parallel_cals:
+        for h_k, cal_d in sorted(parallel_cals.items()):
+            md_lines.append(
+                f"- **Parallel Drift Calibration (`{h_k}`):** `status={cal_d.get('status')}` | `effective_workers={cal_d.get('effective_workers')}` | `drift_pct={cal_d.get('drift_pct')}`"
+            )
+    md_lines.append("")
+    md_lines.append("## Execution Hosts")
     if not hosts:
         hw = setup_metadata.get("hardware_details", {})
         if hw:
@@ -119,12 +137,18 @@ def build_environment_protocol_docs(
             f"between \\texttt{{{_tex_escape(first.host_a)}}} and \\texttt{{{_tex_escape(first.host_b)}}}."
         )
 
+    if isinstance(parallel_cal, dict) and parallel_cal.get("drift_pct") is not None:
+        cal_tex += (
+            f" Startup disjoint physical-core calibration ($W={parallel_cal.get('effective_workers', 1)}$, "
+            f"1 thread/model) measured {float(parallel_cal['drift_pct']):+.2f}\\% timing drift vs. strict serial ($W=1$)."
+        )
+
     tex_snippet = (
         "% Auto-generated RQ4 Environment & Run-Count Disclosure\n"
         f"Hardware and software: {hosts_tex}. "
         f"Each model and dataset/scale point is evaluated over {n_splits} stratified folds $\\times$ "
         f"{timing_repeats} timing repeats ({total_timed} timed runs after {warmup_runs} untimed warmup pass), "
-        "reporting mean $\\pm$ standard deviation."
+        "reporting mean $\\pm$ standard deviation and cross-dataset median [IQR]."
         f"{cal_tex}\n"
     )
     return "\n".join(md_lines), tex_snippet
@@ -155,9 +179,9 @@ def build_rq4a_latex_table(
         ),
         "\\label{tab:rq4a_efficiency}",
         "\\scriptsize",
-        "\\begin{tabular}{llcccccc}",
+        "\\begin{tabular}{llcccccccc}",
         "\\toprule",
-        "\\textbf{Model} & \\textbf{Host} & \\textbf{Train (s)} $\\downarrow$ & \\textbf{Test (s)} $\\downarrow$ & \\textbf{Peak RSS (MB)} $\\downarrow$ & \\textbf{Fit $\\Delta$ (MB)} $\\downarrow$ & \\textbf{AUCROC} $\\uparrow$ & \\textbf{AUCPR} $\\uparrow$ \\\\",
+        "\\textbf{Model} & \\textbf{Host} & \\textbf{Train Mean (s)} $\\downarrow$ & \\textbf{Train Med [IQR]} & \\textbf{Test Mean (s)} $\\downarrow$ & \\textbf{Test Med [IQR]} & \\textbf{Peak RSS (MB)} $\\downarrow$ & \\textbf{Fit $\\Delta$ (MB)} $\\downarrow$ & \\textbf{AUCROC} $\\uparrow$ & \\textbf{AUCPR} $\\uparrow$ \\\\",
         "\\midrule",
     ]
     ordered = sorted(
@@ -171,14 +195,29 @@ def build_rq4a_latex_table(
             tr_str = f"\\textbf{{{tr_str}}}"
         if abs(row.time_test_mean - fastest_test) < 1e-9:
             te_str = f"\\textbf{{{te_str}}}"
+        tr_med_str = (
+            f"{row.time_train_median:.3f} [{(row.time_train_iqr or 0.0):.3f}]"
+            if row.time_train_median is not None
+            else "--"
+        )
+        te_med_str = (
+            f"{row.time_test_median:.3f} [{(row.time_test_iqr or 0.0):.3f}]"
+            if row.time_test_median is not None
+            else "--"
+        )
+        fit_delta_val = (
+            row.fit_peak_memory_delta_mb_mean
+            if row.fit_peak_memory_delta_mb_mean is not None
+            else row.peak_memory_delta_mb_mean
+        )
         roc_str = f"{row.aucroc_mean:.3f}" if row.aucroc_mean is not None else "--"
         pr_str = f"{row.aucpr_mean:.3f}" if row.aucpr_mean is not None else "--"
         prefix = "\\rowcolor{gray!10} " if row.model_name.startswith("SFF") else ""
         lines.append(
             f"{prefix}{_display_model_tex(row.model_name, knfst_cap=None)} & "
             f"\\texttt{{{_tex_escape(row.host_tag)}}} & "
-            f"{tr_str} & {te_str} & "
-            f"{row.peak_memory_mb_mean:.1f} & {row.peak_memory_delta_mb_mean:.1f} & "
+            f"{tr_str} & {tr_med_str} & {te_str} & {te_med_str} & "
+            f"{row.peak_memory_mb_mean:.1f} & {fit_delta_val:.1f} & "
             f"{roc_str} & {pr_str} \\\\"
         )
 

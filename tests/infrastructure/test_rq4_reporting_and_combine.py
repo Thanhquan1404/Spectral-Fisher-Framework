@@ -316,9 +316,19 @@ def test_scaling_exponents_and_6_figures_and_multihost_combine(tmp_path: Path) -
         "rq4b_scale_resilience_curves",
         "rq4a_accuracy_efficiency_pareto",
         "rq4a_throughput_speedup_bars",
+        "rq4a_time_distribution_47datasets",
+        "rq4a_memory_distribution_47datasets",
     ):
         assert (figs_dir / f"{stem}.png").is_file()
         assert (figs_dir / f"{stem}.pdf").is_file()
+
+    # Also verify RQ4A distribution figures and median/IQR summary fields
+    rq4a_figs = combined_dir / "rq4a_efficiency" / "statistic" / "figures"
+    assert (rq4a_figs / "rq4a_time_distribution_47datasets.png").is_file()
+    assert (rq4a_figs / "rq4a_memory_distribution_47datasets.png").is_file()
+
+    eff_tex = (combined_dir / "rq4a_efficiency" / "statistic" / "rq4a_efficiency_table.tex").read_text()
+    assert "Train Med [IQR]" in eff_tex
 
     assert (combined_dir / "rq4a_efficiency" / "statistic" / "rq4a_efficiency_table.tex").is_file()
     assert (combined_dir / "rq4b_scalability" / "statistic" / "rq4b_scalability_table.tex").is_file()
@@ -348,3 +358,47 @@ def test_run_rq4_cli_parser_defaults() -> None:
     assert args.host_tag == "win_gtx1660s"
     assert args.sample_sizes == [10000, 25000]
     assert args.timing_repeats == 5
+
+
+def test_rq4_checkpoint_store_backward_compatible_and_3phase(tmp_path: Path) -> None:
+    import json
+    from src.infrastructure.persistence.rq4_checkpoint_store import RQ4CheckpointStore
+
+    store = RQ4CheckpointStore(tmp_path / "ckpts")
+    legacy_row = {
+        "run_id": "legacy",
+        "rq4_mode": "dataset_efficiency",
+        "dataset_name": "1_ALOI",
+        "sample_size": 10000,
+        "n_train_samples": 7756,
+        "n_test_samples": 2000,
+        "n_features": 27,
+        "model_name": "SFF_OD",
+        "model_family": "spectral",
+        "deterministic": True,
+        "fold_index": 1,
+        "repeat_index": 1,
+        "seed": 42,
+        "host_tag": "old_host",
+        "execution_device": "cpu",
+        "threshold": 0.5,
+        "metrics": {"aucroc": 0.9, "aucpr": 0.8, "accuracy": 0.9, "mcc": 0.6, "f1": 0.7, "precision": 0.7, "recall": 0.7},
+        "resources": {"time_train": 0.2, "time_test": 0.02, "time_total": 0.22, "peak_memory_mb": 650.0, "memory_delta_mb": 10.0},
+        "status": "OK",
+    }
+    ledger = tmp_path / "ckpts" / "rq4_dataset_efficiency_units.jsonl"
+    ledger.write_text(json.dumps(legacy_row) + "\n", encoding="utf-8")
+
+    loaded = store.load_completed_units("dataset_efficiency")
+    assert len(loaded) == 1
+    unit = next(iter(loaded.values()))
+    assert unit.resources is not None
+    assert unit.resources.peak_memory_mb == 650.0
+    assert unit.resources.fit_peak_rss_mb is None
+
+    # Efficiency summary computes distribution fields even on legacy units
+    sc = aggregate_rq4_scale_summaries([unit])
+    eff = aggregate_rq4_efficiency_summaries(sc)
+    assert len(eff) == 1
+    assert eff[0].time_train_median == 0.2
+    assert eff[0].time_train_p90 == 0.2

@@ -1122,6 +1122,21 @@ class FileExperimentResultStore:
             "peak_vram_mb",
             "train_throughput_sps",
             "test_throughput_sps",
+            "baseline_rss_mb",
+            "load_time_sec",
+            "load_peak_rss_mb",
+            "load_memory_delta_mb",
+            "fit_peak_rss_mb",
+            "fit_memory_delta_mb",
+            "fit_peak_memory_delta_mb",
+            "fit_peak_vram_mb",
+            "predict_peak_rss_mb",
+            "predict_memory_delta_mb",
+            "predict_peak_memory_delta_mb",
+            "predict_peak_vram_mb",
+            "worker_core_id",
+            "model_threads",
+            "concurrent_workers",
             "error_message",
         ]
         for model_name, units in sorted(by_model.items()):
@@ -1164,6 +1179,21 @@ class FileExperimentResultStore:
                         "peak_vram_mb": _fmt(r.peak_vram_mb if r else None, decimals=3),
                         "train_throughput_sps": _fmt(r.train_throughput_sps if r else None, decimals=2),
                         "test_throughput_sps": _fmt(r.test_throughput_sps if r else None, decimals=2),
+                        "baseline_rss_mb": _fmt(r.baseline_rss_mb if r else None, decimals=3),
+                        "load_time_sec": _fmt(r.load_time_sec if r else None),
+                        "load_peak_rss_mb": _fmt(r.load_peak_rss_mb if r else None, decimals=3),
+                        "load_memory_delta_mb": _fmt(r.load_memory_delta_mb if r else None, decimals=3),
+                        "fit_peak_rss_mb": _fmt(r.fit_peak_rss_mb if r else None, decimals=3),
+                        "fit_memory_delta_mb": _fmt(r.fit_memory_delta_mb if r else None, decimals=3),
+                        "fit_peak_memory_delta_mb": _fmt(r.fit_peak_memory_delta_mb if r else None, decimals=3),
+                        "fit_peak_vram_mb": _fmt(r.fit_peak_vram_mb if r else None, decimals=3),
+                        "predict_peak_rss_mb": _fmt(r.predict_peak_rss_mb if r else None, decimals=3),
+                        "predict_memory_delta_mb": _fmt(r.predict_memory_delta_mb if r else None, decimals=3),
+                        "predict_peak_memory_delta_mb": _fmt(r.predict_peak_memory_delta_mb if r else None, decimals=3),
+                        "predict_peak_vram_mb": _fmt(r.predict_peak_vram_mb if r else None, decimals=3),
+                        "worker_core_id": r.worker_core_id if (r and r.worker_core_id is not None) else "",
+                        "model_threads": r.model_threads if (r and r.model_threads is not None) else "",
+                        "concurrent_workers": r.concurrent_workers if (r and r.concurrent_workers is not None) else "",
                         "error_message": u.error_message or "",
                     }
                 )
@@ -1209,6 +1239,12 @@ class FileExperimentResultStore:
             "aucpr_std",
             "f1_mean",
             "recall_mean",
+            "load_time_mean",
+            "load_memory_delta_mb_mean",
+            "fit_peak_rss_mb_mean",
+            "fit_peak_memory_delta_mb_mean",
+            "predict_peak_rss_mb_mean",
+            "predict_peak_memory_delta_mb_mean",
         ]
         scale_rows = [
             {
@@ -1248,6 +1284,12 @@ class FileExperimentResultStore:
                 "aucpr_std": _fmt(s.aucpr_std),
                 "f1_mean": _fmt(s.f1_mean),
                 "recall_mean": _fmt(s.recall_mean),
+                "load_time_mean": _fmt(s.load_time_mean),
+                "load_memory_delta_mb_mean": _fmt(s.load_memory_delta_mb_mean, decimals=3),
+                "fit_peak_rss_mb_mean": _fmt(s.fit_peak_rss_mb_mean, decimals=3),
+                "fit_peak_memory_delta_mb_mean": _fmt(s.fit_peak_memory_delta_mb_mean, decimals=3),
+                "predict_peak_rss_mb_mean": _fmt(s.predict_peak_rss_mb_mean, decimals=3),
+                "predict_peak_memory_delta_mb_mean": _fmt(s.predict_peak_memory_delta_mb_mean, decimals=3),
             }
             for s in scale_summaries
         ]
@@ -1287,6 +1329,22 @@ class FileExperimentResultStore:
                 "aucpr_mean",
                 "is_pareto_aucroc",
                 "is_pareto_aucpr",
+                "time_train_median",
+                "time_train_iqr",
+                "time_train_p90",
+                "time_train_min",
+                "time_train_max",
+                "time_test_median",
+                "time_test_iqr",
+                "time_test_p90",
+                "time_test_min",
+                "time_test_max",
+                "time_total_median",
+                "time_total_iqr",
+                "time_total_p90",
+                "load_memory_delta_mb_mean",
+                "fit_peak_memory_delta_mb_mean",
+                "predict_peak_memory_delta_mb_mean",
             ]
             eff_rows = [
                 {
@@ -1314,6 +1372,22 @@ class FileExperimentResultStore:
                     "aucpr_mean": _fmt(e.aucpr_mean),
                     "is_pareto_aucroc": e.is_pareto_aucroc,
                     "is_pareto_aucpr": e.is_pareto_aucpr,
+                    "time_train_median": _fmt(e.time_train_median),
+                    "time_train_iqr": _fmt(e.time_train_iqr),
+                    "time_train_p90": _fmt(e.time_train_p90),
+                    "time_train_min": _fmt(e.time_train_min),
+                    "time_train_max": _fmt(e.time_train_max),
+                    "time_test_median": _fmt(e.time_test_median),
+                    "time_test_iqr": _fmt(e.time_test_iqr),
+                    "time_test_p90": _fmt(e.time_test_p90),
+                    "time_test_min": _fmt(e.time_test_min),
+                    "time_test_max": _fmt(e.time_test_max),
+                    "time_total_median": _fmt(e.time_total_median),
+                    "time_total_iqr": _fmt(e.time_total_iqr),
+                    "time_total_p90": _fmt(e.time_total_p90),
+                    "load_memory_delta_mb_mean": _fmt(e.load_memory_delta_mb_mean, decimals=3),
+                    "fit_peak_memory_delta_mb_mean": _fmt(e.fit_peak_memory_delta_mb_mean, decimals=3),
+                    "predict_peak_memory_delta_mb_mean": _fmt(e.predict_peak_memory_delta_mb_mean, decimals=3),
                 }
                 for e in efficiency_summaries
             ]
@@ -1413,7 +1487,15 @@ class FileExperimentResultStore:
         artifacts["environment_protocol_md"] = str(env_md_path)
         artifacts["environment_protocol_tex"] = str(env_tex_path)
 
-        # 7. Run metadata JSON
+        # 7. Parallel calibration report & Run metadata JSON
+        if isinstance(setup_metadata.get("parallel_calibration"), dict):
+            cal_json_path = stat_dir / "parallel_calibration.json"
+            cal_json_path.write_text(
+                json.dumps(setup_metadata["parallel_calibration"], indent=2),
+                encoding="utf-8",
+            )
+            artifacts["parallel_calibration_json"] = str(cal_json_path)
+
         meta_path = root / "run_metadata.json"
         meta_path.write_text(json.dumps(setup_metadata, indent=2), encoding="utf-8")
         artifacts["run_metadata_json"] = str(meta_path)

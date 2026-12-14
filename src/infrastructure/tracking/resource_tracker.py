@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -15,6 +16,8 @@ _BYTES_PER_MB = 1024.0 * 1024.0
 
 
 def _sync_cuda_device() -> None:
+    if "torch" not in sys.modules:
+        return
     try:
         import torch
 
@@ -25,6 +28,8 @@ def _sync_cuda_device() -> None:
 
 
 def _reset_cuda_peak_memory() -> bool:
+    if "torch" not in sys.modules:
+        return False
     try:
         import torch
 
@@ -37,6 +42,8 @@ def _reset_cuda_peak_memory() -> bool:
 
 
 def _read_cuda_peak_memory_mb() -> float | None:
+    if "torch" not in sys.modules:
+        return None
     try:
         import torch
 
@@ -53,6 +60,10 @@ class PsutilResourceTracker:
     def __init__(self, *, run_gc: bool = False) -> None:
         self._process = psutil.Process()
         self._run_gc = run_gc
+
+    def current_rss_mb(self) -> float:
+        """Return current resident set size in megabytes."""
+        return float(self._process.memory_info().rss) / _BYTES_PER_MB
 
     def measure_call(
         self,

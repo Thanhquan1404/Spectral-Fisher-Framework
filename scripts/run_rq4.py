@@ -143,7 +143,41 @@ def build_parser() -> argparse.ArgumentParser:
         "--isolate-min-samples",
         type=int,
         default=None,
-        help="Sample threshold above which subprocess isolation activates (default: 10000).",
+        help="Sample threshold above which subprocess isolation activates (default: 1).",
+    )
+    parser.add_argument(
+        "--model-threads",
+        type=int,
+        default=None,
+        help="Threads per CPU model inside isolated worker (default: 1; ECOD/COPOD locked to 1).",
+    )
+    parser.add_argument(
+        "--max-cpu-workers",
+        type=int,
+        default=None,
+        help="Disjoint physical-core CPU workers for N <= parallel-max-samples (0 = auto).",
+    )
+    parser.add_argument(
+        "--parallel-max-samples",
+        type=int,
+        default=None,
+        help="Sample threshold above which CPU execution switches to strict W=1 serial (default: 25000).",
+    )
+    parser.add_argument(
+        "--heap-drift-recycle-mb",
+        type=float,
+        default=None,
+        help="Post-GC RSS drift threshold (MB) triggering persistent worker recycling (default: 64.0).",
+    )
+    parser.add_argument(
+        "--skip-calibration",
+        action="store_true",
+        help="Skip startup serial-vs-parallel drift calibration when W > 1.",
+    )
+    parser.add_argument(
+        "--no-concurrent-gpu-lane",
+        action="store_true",
+        help="Disable running deep GPU models concurrently alongside CPU workers.",
     )
     parser.add_argument(
         "--uncap-knfst",
@@ -255,6 +289,20 @@ def _apply_cli_overrides(bundle: ExperimentBundle, args: argparse.Namespace) -> 
         options["skip_larger_on_failure"] = False
     if args.isolate_min_samples is not None:
         options["isolate_subprocess_min_samples"] = int(args.isolate_min_samples)
+    if getattr(args, "model_threads", None) is not None:
+        options["model_threads"] = max(1, int(args.model_threads))
+    if getattr(args, "max_cpu_workers", None) is not None:
+        options["max_cpu_workers"] = max(0, int(args.max_cpu_workers))
+    elif getattr(args, "processors", None) is not None and int(args.processors) == 1:
+        options["max_cpu_workers"] = 1
+    if getattr(args, "parallel_max_samples", None) is not None:
+        options["parallel_max_samples"] = max(1, int(args.parallel_max_samples))
+    if getattr(args, "heap_drift_recycle_mb", None) is not None:
+        options["heap_drift_recycle_mb"] = max(0.0, float(args.heap_drift_recycle_mb))
+    if getattr(args, "skip_calibration", False):
+        options["calibrate_parallel"] = False
+    if getattr(args, "no_concurrent_gpu_lane", False):
+        options["concurrent_gpu_lane"] = False
 
     scenario = replace(bundle.scenario, options=options)
 

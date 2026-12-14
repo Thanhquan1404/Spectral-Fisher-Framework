@@ -217,3 +217,134 @@ def test_isolated_unit_runner_enforces_timeout_in_process() -> None:
     )
     assert out.status == "TIMEOUT"
     assert out.error_message is not None and "fit_timeout_sec" in out.error_message
+
+
+def test_persistent_worker_3phase_ram_no_torch_and_ecod_copod_guard(tmp_path: Path) -> None:
+    from pathlib import Path as _Path
+    from src.infrastructure.models.isolated_unit_runner import (
+        resolve_cpu_worker_topology,
+        resolve_effective_model_n_jobs,
+        run_parallel_calibration,
+    )
+
+    rng = np.random.default_rng(123)
+    X_tr = rng.standard_normal((120, 6)).astype(np.float32)
+    X_te = rng.standard_normal((40, 6)).astype(np.float32)
+    y_te = np.array([0] * 34 + [1] * 6, dtype=np.int32)
+
+    folds_path = _Path(tmp_path) / "folds.npz"
+    runner = IsolatedUnitRunner()
+    runner.prepare_folds_bundle(folds_path, [(1, X_tr, X_te, y_te)])
+
+    # ECOD & COPOD must always stay locked to n_jobs=1 regardless of model_threads
+    ecod_spec = ModelSpec(
+        name="ECOD",
+        group="classical_baselines",
+        family="classical",
+        adapter="pyod_ecod",
+        deterministic=True,
+        device_policy="cpu",
+        params={"n_jobs": 1},
+    )
+    copod_spec = ModelSpec(
+        name="COPOD",
+        group="classical_baselines",
+        family="classical",
+        adapter="pyod_copod",
+        deterministic=True,
+        device_policy="cpu",
+        params={"n_jobs": 1},
+    )
+    sff_spec = ModelSpec(
+        name="SFF_OD",
+        group="sff_od",
+        family="spectral",
+        adapter="sff_od",
+        deterministic=True,
+        device_policy="cpu",
+        params={"k_neighbors": 5, "gamma": 1e-3, "metric": "binary"},
+    )
+    assert resolve_effective_model_n_jobs(ecod_spec, 4) == 1
+    assert resolve_effective_model_n_jobs(copod_spec, 4) == 1
+    assert resolve_effective_model_n_jobs(sff_spec, 4) == 4
+
+    w_auto, phys_cores = resolve_cpu_worker_topology(max_cpu_workers=0, model_threads=1)
+    assert w_auto >= 1 and len(phys_cores) >= 1
+
+    hw = HardwareProfile(name="cpu_only", device="cpu", num_workers=1)
+    # Run ECOD + SFF_OD in persistent worker; verify fast completion, 3-phase RAM, and no phantom torch RSS
+    for spec in (ecod_spec, sff_spec):
+        t0 = time.monotonic()
+        outs = runner.execute_model_batch(
+            spec=spec,
+            hardware=hw,
+            folds_npz_path=folds_path,
+            units_todo=[(1, 1, 42), (1, 2, 42)],
+            calibration_nu=0.1,
+            model_threads=1,
+            core_ids=[phys_cores[0]],
+            concurrent_workers=1,
+            warmup_runs=1,
+            fit_timeout_sec=15.0,
+            predict_timeout_sec=15.0,
+            heap_drift_recycle_mb=64.0,
+        )
+        assert time.monotonic() - t0 < 15.0
+        assert len(outs) == 2
+        for _, _, _, o in outs:
+            assert o.status == "OK"
+            assert o.resources is not None
+            assert o.resources.baseline_rss_mb is not None
+            # Without eager torch import (+342 MB), CPU baseline stays well below 300 MB
+            assert o.resources.baseline_rss_mb < 300.0
+            assert o.resources.load_time_sec is not None and o.resources.load_time_sec >= 0.0
+            assert o.resources.load_peak_rss_mb is not None
+            assert o.resources.load_memory_delta_mb is not None
+            assert o.resources.fit_peak_rss_mb is not None
+            assert o.resources.fit_peak_memory_delta_mb is not None
+            assert o.resources.predict_peak_rss_mb is not None
+            assert o.resources.predict_peak_memory_delta_mb is not None
+            assert o.resources.worker_core_id == phys_cores[0]
+            assert o.resources.model_threads == 1
+
+    # Forced heap-drift recycle check: heap_drift_recycle_mb=0.0001 triggers clean worker recycle
+    recycled_outs = runner.execute_model_batch(
+        spec=sff_spec,
+        hardware=hw,
+        folds_npz_path=folds_path,
+        units_todo=[(1, 1, 42), (1, 2, 42)],
+        calibration_nu=0.1,
+        model_threads=1,
+        core_ids=[phys_cores[0]],
+        concurrent_workers=1,
+        warmup_runs=0,
+        heap_drift_recycle_mb=0.0001,
+    )
+    assert len(recycled_outs) == 2 and all(o.status == "OK" for _, _, _, o in recycled_outs)
+
+    # Parallel calibration check (and step-down when max_drift_pct is impossibly tight)
+    if len(phys_cores) >= 2:
+        cal_ok = run_parallel_calibration(
+            runner,
+            requested_workers=2,
+            phys_cores=phys_cores,
+            model_threads=1,
+            max_drift_pct=200.0,
+            sample_size=600,
+            repeats=2,
+        )
+        assert cal_ok.effective_workers == 2
+        assert cal_ok.serial_time_sec is not None and cal_ok.parallel_time_sec is not None
+
+        cal_step = run_parallel_calibration(
+            runner,
+            requested_workers=2,
+            phys_cores=phys_cores,
+            model_threads=1,
+            max_drift_pct=-100.0,
+            sample_size=400,
+            repeats=2,
+        )
+        assert cal_step.stepped_down is True
+        assert cal_step.effective_workers == 1
+        assert cal_step.status == "STEPPED_DOWN"

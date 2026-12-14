@@ -16,6 +16,30 @@ from src.domain.entities.experiment_results import (
 )
 
 
+def _percentile(sorted_vals: Sequence[float], q: float) -> float:
+    """Compute linear-interpolated percentile q in [0, 100] from sorted sequence."""
+    n = len(sorted_vals)
+    if n == 0:
+        return 0.0
+    if n == 1:
+        return float(sorted_vals[0])
+    pos = (q / 100.0) * (n - 1)
+    lo = int(math.floor(pos))
+    hi = min(n - 1, lo + 1)
+    frac = pos - lo
+    return float(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac)
+
+
+def _distribution_stats(values: Sequence[float]) -> tuple[float, float, float, float, float]:
+    """Return (median, iqr, p90, min_val, max_val) over non-empty float sequence."""
+    ordered = sorted(float(v) for v in values)
+    med = _percentile(ordered, 50.0)
+    q25 = _percentile(ordered, 25.0)
+    q75 = _percentile(ordered, 75.0)
+    p90 = _percentile(ordered, 90.0)
+    return med, max(0.0, q75 - q25), p90, ordered[0], ordered[-1]
+
+
 def _mean_std_median_iqr(values: Sequence[float]) -> tuple[float, float, float, float]:
     ordered = sorted(float(v) for v in values)
     mean_v = float(statistics.mean(ordered))
@@ -157,6 +181,13 @@ def aggregate_rq4_scale_summaries(
         f1_m = _mean_or_none([u.metrics.f1 for u in ok_items if u.metrics is not None])
         rec_m = _mean_or_none([u.metrics.recall for u in ok_items if u.metrics is not None])
 
+        load_t_m = _mean_or_none([u.resources.load_time_sec for u in ok_items if u.resources is not None])
+        load_d_m = _mean_or_none([u.resources.load_memory_delta_mb for u in ok_items if u.resources is not None])
+        fit_rss_m = _mean_or_none([u.resources.fit_peak_rss_mb for u in ok_items if u.resources is not None])
+        fit_pd_m = _mean_or_none([u.resources.fit_peak_memory_delta_mb for u in ok_items if u.resources is not None])
+        pred_rss_m = _mean_or_none([u.resources.predict_peak_rss_mb for u in ok_items if u.resources is not None])
+        pred_pd_m = _mean_or_none([u.resources.predict_peak_memory_delta_mb for u in ok_items if u.resources is not None])
+
         summaries.append(
             RQ4ScaleSummary(
                 dataset_name=dataset_name,
@@ -195,6 +226,12 @@ def aggregate_rq4_scale_summaries(
                 aucpr_std=aucpr_s,
                 f1_mean=f1_m,
                 recall_mean=rec_m,
+                load_time_mean=load_t_m,
+                load_memory_delta_mb_mean=load_d_m,
+                fit_peak_rss_mb_mean=fit_rss_m,
+                fit_peak_memory_delta_mb_mean=fit_pd_m,
+                predict_peak_rss_mb_mean=pred_rss_m,
+                predict_peak_memory_delta_mb_mean=pred_pd_m,
             )
         )
     return tuple(summaries)
@@ -339,14 +376,20 @@ def aggregate_rq4_efficiency_summaries(
 
         tr_m = float(statistics.mean(tr_vals))
         tr_s = float(statistics.stdev(tr_vals)) if len(tr_vals) >= 2 else 0.0
+        tr_med, tr_iqr, tr_p90, tr_min, tr_max = _distribution_stats(tr_vals)
         te_m = float(statistics.mean(te_vals))
         te_s = float(statistics.stdev(te_vals)) if len(te_vals) >= 2 else 0.0
+        te_med, te_iqr, te_p90, te_min, te_max = _distribution_stats(te_vals)
         tot_m = float(statistics.mean(tot_vals))
         tot_s = float(statistics.stdev(tot_vals)) if len(tot_vals) >= 2 else 0.0
+        tot_med, tot_iqr, tot_p90, _, _ = _distribution_stats(tot_vals)
 
         rss_m = float(statistics.mean([r.peak_memory_mb_mean or 0.0 for r in rows]))
         delta_m = float(statistics.mean([r.memory_delta_mb_mean or 0.0 for r in rows]))
         pdelta_m = float(statistics.mean([r.peak_memory_delta_mb_mean or 0.0 for r in rows]))
+        load_d_m = _mean_or_none([r.load_memory_delta_mb_mean for r in rows])
+        fit_pd_m = _mean_or_none([r.fit_peak_memory_delta_mb_mean for r in rows])
+        pred_pd_m = _mean_or_none([r.predict_peak_memory_delta_mb_mean for r in rows])
         vram_m = _mean_or_none([r.peak_vram_mb_mean for r in rows])
         tr_sps = float(statistics.mean([r.train_throughput_sps_mean or 0.0 for r in rows]))
         te_sps = float(statistics.mean([r.test_throughput_sps_mean or 0.0 for r in rows]))
@@ -390,6 +433,22 @@ def aggregate_rq4_efficiency_summaries(
                 "test_speedup_vs_ref": te_speedup,
                 "aucroc_mean": aucroc_m,
                 "aucpr_mean": aucpr_m,
+                "time_train_median": tr_med,
+                "time_train_iqr": tr_iqr,
+                "time_train_p90": tr_p90,
+                "time_train_min": tr_min,
+                "time_train_max": tr_max,
+                "time_test_median": te_med,
+                "time_test_iqr": te_iqr,
+                "time_test_p90": te_p90,
+                "time_test_min": te_min,
+                "time_test_max": te_max,
+                "time_total_median": tot_med,
+                "time_total_iqr": tot_iqr,
+                "time_total_p90": tot_p90,
+                "load_memory_delta_mb_mean": load_d_m,
+                "fit_peak_memory_delta_mb_mean": fit_pd_m,
+                "predict_peak_memory_delta_mb_mean": pred_pd_m,
             }
         )
 
@@ -426,6 +485,22 @@ def aggregate_rq4_efficiency_summaries(
             aucpr_mean=d["aucpr_mean"],  # type: ignore[arg-type]
             is_pareto_aucroc=str(d["model_name"]) in pareto_roc,
             is_pareto_aucpr=str(d["model_name"]) in pareto_pr,
+            time_train_median=d["time_train_median"],  # type: ignore[arg-type]
+            time_train_iqr=d["time_train_iqr"],  # type: ignore[arg-type]
+            time_train_p90=d["time_train_p90"],  # type: ignore[arg-type]
+            time_train_min=d["time_train_min"],  # type: ignore[arg-type]
+            time_train_max=d["time_train_max"],  # type: ignore[arg-type]
+            time_test_median=d["time_test_median"],  # type: ignore[arg-type]
+            time_test_iqr=d["time_test_iqr"],  # type: ignore[arg-type]
+            time_test_p90=d["time_test_p90"],  # type: ignore[arg-type]
+            time_test_min=d["time_test_min"],  # type: ignore[arg-type]
+            time_test_max=d["time_test_max"],  # type: ignore[arg-type]
+            time_total_median=d["time_total_median"],  # type: ignore[arg-type]
+            time_total_iqr=d["time_total_iqr"],  # type: ignore[arg-type]
+            time_total_p90=d["time_total_p90"],  # type: ignore[arg-type]
+            load_memory_delta_mb_mean=d["load_memory_delta_mb_mean"],  # type: ignore[arg-type]
+            fit_peak_memory_delta_mb_mean=d["fit_peak_memory_delta_mb_mean"],  # type: ignore[arg-type]
+            predict_peak_memory_delta_mb_mean=d["predict_peak_memory_delta_mb_mean"],  # type: ignore[arg-type]
         )
         for d in drafts
     )

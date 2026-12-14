@@ -30,6 +30,7 @@ from src.domain.entities.experiment_results import (
     DataFold,
     EvaluationMetrics,
     LoadedDataset,
+    RQ4ParallelCalibrationReport,
     UnitExecutionOutcome,
     UnitResourceMetrics,
 )
@@ -342,3 +343,170 @@ def test_rq4b_oom_breakdown_and_auto_skip_larger_sizes(tmp_path: Path) -> None:
     )
     assert iforest_exp.breakdown_size == 200
     assert iforest_exp.breakdown_reason == "OOM"
+
+
+def test_rq4_adaptive_hybrid_scheduler_disjoint_cores_and_serial_crossover(tmp_path: Path) -> None:
+    import json
+
+    class _FakeHybridBatchRunner:
+        def __init__(self) -> None:
+            self.batch_calls: list[tuple[str, int, list[int] | None, int]] = []
+
+        @staticmethod
+        def resolve_worker_topology(*, max_cpu_workers: int = 0, model_threads: int = 1):
+            return 2, [0, 2, 4]
+
+        @staticmethod
+        def prepare_folds_bundle(bundle_path: str | Path, prepared_folds: list[Any]) -> None:
+            Path(bundle_path).write_bytes(b"fake_npz")
+
+        def calibrate_parallel(
+            self,
+            *,
+            requested_workers: int,
+            phys_cores: list[int],
+            model_threads: int = 1,
+            max_drift_pct: float = 15.0,
+        ) -> RQ4ParallelCalibrationReport:
+            return RQ4ParallelCalibrationReport(
+                requested_workers=requested_workers,
+                effective_workers=requested_workers,
+                model_threads=model_threads,
+                reference_model="SFF_OD",
+                sample_size=3000,
+                serial_time_sec=0.10,
+                parallel_time_sec=0.102,
+                drift_pct=2.0,
+                stepped_down=False,
+                status="OK",
+                notes="Verified 2.0% drift.",
+            )
+
+        def execute_model_batch(
+            self,
+            *,
+            spec: ModelSpec,
+            hardware: HardwareProfile,
+            folds_npz_path: str | Path,
+            units_todo: list[tuple[int, int, int]],
+            calibration_nu: float,
+            model_threads: int = 1,
+            core_ids: list[int] | None = None,
+            concurrent_workers: int = 1,
+            warmup_runs: int = 1,
+            fit_timeout_sec: float | None = None,
+            predict_timeout_sec: float | None = None,
+            poll_interval_ms: float = 15.0,
+            heap_drift_recycle_mb: float = 64.0,
+            on_unit_complete: Any = None,
+        ) -> list[tuple[int, int, int, UnitExecutionOutcome]]:
+            assert Path(folds_npz_path).is_file()
+            n_size = int(len(units_todo))
+            self.batch_calls.append((spec.name, concurrent_workers, core_ids, model_threads))
+            out_list = []
+            for f_idx, r_idx, seed in units_todo:
+                outcome = UnitExecutionOutcome(
+                    status="OK",
+                    execution_device="cuda:0" if spec.family == "deep" else "cpu",
+                    threshold=0.5,
+                    metrics=EvaluationMetrics(
+                        aucroc=0.92, aucpr=0.80, accuracy=0.9, mcc=0.6, f1=0.7, precision=0.7, recall=0.7
+                    ),
+                    resources=UnitResourceMetrics(
+                        time_train=0.05,
+                        time_test=0.01,
+                        time_total=0.06,
+                        peak_memory_mb=180.0,
+                        memory_delta_mb=10.0,
+                        peak_memory_delta_mb=14.0,
+                        baseline_rss_mb=166.0,
+                        load_time_sec=0.004,
+                        load_peak_rss_mb=168.0,
+                        load_memory_delta_mb=2.0,
+                        fit_peak_rss_mb=180.0,
+                        fit_memory_delta_mb=10.0,
+                        fit_peak_memory_delta_mb=14.0,
+                        predict_peak_rss_mb=174.0,
+                        predict_memory_delta_mb=4.0,
+                        predict_peak_memory_delta_mb=8.0,
+                        worker_core_id=core_ids[0] if core_ids else None,
+                        model_threads=model_threads,
+                        concurrent_workers=concurrent_workers,
+                    ),
+                )
+                out_list.append((f_idx, r_idx, seed, outcome))
+                if on_unit_complete is not None:
+                    on_unit_complete(f_idx, r_idx, seed, outcome)
+            return out_list
+
+    models = {
+        "SFF_OD": ModelSpec(
+            name="SFF_OD", group="sff_od", family="spectral", adapter="sff_od", deterministic=True, device_policy="cpu"
+        ),
+        "IForest": ModelSpec(
+            name="IForest", group="classical_baselines", family="classical", adapter="pyod_iforest", deterministic=False, device_policy="cpu"
+        ),
+        "AutoEncoder": ModelSpec(
+            name="AutoEncoder", group="deep_baselines", family="deep", adapter="pyod_autoencoder", deterministic=False, device_policy="profile"
+        ),
+    }
+    bundle = ExperimentBundle(
+        preset_name="test_hybrid",
+        hardware=HardwareProfile(name="nvidia_cuda_6gb", device="cuda:0", num_workers=4),
+        protocol=ProtocolConfig(
+            n_splits=2,
+            timing_repeats=2,
+            stochastic_seeds=(42, 43),
+            preprocessing=PreprocessingConfig(),
+        ),
+        paths=PathsConfig(outputs_experiments_dir=str(tmp_path / "outputs")),
+        monitoring=MonitoringConfig(),
+        data_pool=DataPoolConfig(
+            pool_name="scalability_donors",
+            subdir="Classical",
+            datasets=("11_donors",),
+            subset_sizes=(100, 300),
+        ),
+        models=models,
+        scenario=ScenarioConfig(
+            scenario_name="rq4_scalability",
+            rq_id="RQ4",
+            options={
+                "rq4_mode": "donors_ladder",
+                "timing_repeats": 2,
+                "warmup_runs": 1,
+                "donors_subset_sizes": [100, 300],
+                "isolate_subprocess_min_samples": 1,
+                "parallel_max_samples": 200,
+                "model_threads": 1,
+                "max_cpu_workers": 2,
+                "calibrate_parallel": True,
+            },
+        ),
+    )
+    runner = _FakeHybridBatchRunner()
+    ckpt_dir = tmp_path / "outputs" / "RQ4" / "run_hybrid" / "checkpoints"
+    use_case = RQ4ScalabilityUseCase(
+        data_repository=_FakeRepo(),
+        cv_splitter=_FakeSplitter(),
+        preprocessor=_FakePreprocessor(),
+        unit_runner=runner,  # type: ignore[arg-type]
+        result_store=FileExperimentResultStore(),
+        checkpoint_store=RQ4CheckpointStore(ckpt_dir),
+        resume=False,
+    )
+    summary = use_case.execute(bundle, run_id="run_hybrid", host_tag="test_host", render_figures=False)
+    assert summary.total_units == 24
+    assert summary.succeeded_units == 24
+    assert summary.parallel_calibration is not None
+    assert summary.parallel_calibration.drift_pct == 2.0
+
+    # First 3 calls are N=100 (<=200 -> CPU W=2, GPU W=1); next 3 are N=300 (>200 -> CPU W=1, GPU W=1)
+    n100_cpu = [c for c in runner.batch_calls[:3] if c[0] != "AutoEncoder"]
+    n300_cpu = [c for c in runner.batch_calls[3:] if c[0] != "AutoEncoder"]
+    assert all(c[1] == 2 and c[3] == 1 for c in n100_cpu)
+    assert all(c[1] == 1 and c[3] == 1 for c in n300_cpu)
+
+    cal_json = Path(summary.output_dir) / "statistic" / "parallel_calibration.json"
+    assert cal_json.is_file()
+    assert json.loads(cal_json.read_text(encoding="utf-8"))["status"] == "OK"

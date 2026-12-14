@@ -9,11 +9,6 @@ import numpy as np
 from src.domain.entities.model_runtime import LoadedRawModel, ModelCapabilities
 from src.domain.ports.model_ports import ModelPort
 from src.infrastructure.models.adapters import seed_runtime_generators
-from src.infrastructure.models.adapters.fast_pyod_deep import (
-    AcceleratedAutoEncoder,
-    AcceleratedDeepSVDD,
-    AcceleratedDIF,
-)
 
 
 class PyOdModelAdapter:
@@ -35,6 +30,8 @@ class PyOdModelAdapter:
         adapter_type = getattr(loaded, "adapter_key", None) or getattr(loaded, "adapter", "")
 
         if model_name == "DeepSVDD" or adapter_type == "pyod_deepsvdd":
+            from src.infrastructure.models.adapters.fast_pyod_deep import AcceleratedDeepSVDD
+
             self._raw = AcceleratedDeepSVDD(
                 epochs=int(params.get("epochs", 50)),
                 batch_size=int(params.get("batch_size", 64)),
@@ -44,6 +41,8 @@ class PyOdModelAdapter:
                 random_state=seed,
             )
         elif model_name == "AutoEncoder" or adapter_type == "pyod_autoencoder":
+            from src.infrastructure.models.adapters.fast_pyod_deep import AcceleratedAutoEncoder
+
             self._raw = AcceleratedAutoEncoder(
                 epoch_num=int(params.get("epoch_num", params.get("epochs", 50))),
                 batch_size=int(params.get("batch_size", 64)),
@@ -54,6 +53,8 @@ class PyOdModelAdapter:
                 random_state=seed,
             )
         elif model_name == "DIF" or adapter_type == "pyod_dif":
+            from src.infrastructure.models.adapters.fast_pyod_deep import AcceleratedDIF
+
             self._raw = AcceleratedDIF(
                 batch_size=int(params.get("batch_size", 1024)),
                 n_ensemble=int(params.get("n_ensemble", 50)),
@@ -89,7 +90,7 @@ class PyOdModelAdapter:
         return self._capabilities
 
     def fit(self, X_train: Any, y_train: Any | None = None) -> ModelPort:
-        seed_runtime_generators(self._seed)
+        seed_runtime_generators(self._seed, seed_torch=(self._loaded.family == "deep"))
         X_arr = np.asarray(X_train, dtype=np.float32)
         if hasattr(self._raw, "n_features") and getattr(self._raw, "n_features", None) != X_arr.shape[1]:
             raw_cls = type(self._raw)

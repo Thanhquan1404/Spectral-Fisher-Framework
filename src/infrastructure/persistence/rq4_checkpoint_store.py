@@ -1,9 +1,10 @@
-"""Atomic append-only JSONL checkpoint store for RQ4 efficiency & scalability units with resume support."""
+"""Atomic thread-safe append-only JSONL checkpoint store for RQ4 units with resume support."""
 
 from __future__ import annotations
 
 import json
 import os
+import threading
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,16 @@ def make_rq4_unit_key(unit: RQ4UnitResult) -> RQ4UnitKey:
     )
 
 
+def _opt_float(raw: dict[str, Any], key: str) -> float | None:
+    val = raw.get(key)
+    return float(val) if val is not None else None
+
+
+def _opt_int(raw: dict[str, Any], key: str) -> int | None:
+    val = raw.get(key)
+    return int(val) if val is not None else None
+
+
 def _dict_to_rq4_unit(raw: dict[str, Any]) -> RQ4UnitResult:
     m_raw = raw.get("metrics")
     metrics = (
@@ -54,24 +65,25 @@ def _dict_to_rq4_unit(raw: dict[str, Any]) -> RQ4UnitResult:
             time_total=float(r_raw.get("time_total", 0.0)),
             peak_memory_mb=float(r_raw.get("peak_memory_mb", 0.0)),
             memory_delta_mb=float(r_raw.get("memory_delta_mb", 0.0)),
-            peak_memory_delta_mb=(
-                float(r_raw["peak_memory_delta_mb"])
-                if r_raw.get("peak_memory_delta_mb") is not None
-                else None
-            ),
-            peak_vram_mb=(
-                float(r_raw["peak_vram_mb"]) if r_raw.get("peak_vram_mb") is not None else None
-            ),
-            train_throughput_sps=(
-                float(r_raw["train_throughput_sps"])
-                if r_raw.get("train_throughput_sps") is not None
-                else None
-            ),
-            test_throughput_sps=(
-                float(r_raw["test_throughput_sps"])
-                if r_raw.get("test_throughput_sps") is not None
-                else None
-            ),
+            peak_memory_delta_mb=_opt_float(r_raw, "peak_memory_delta_mb"),
+            peak_vram_mb=_opt_float(r_raw, "peak_vram_mb"),
+            train_throughput_sps=_opt_float(r_raw, "train_throughput_sps"),
+            test_throughput_sps=_opt_float(r_raw, "test_throughput_sps"),
+            baseline_rss_mb=_opt_float(r_raw, "baseline_rss_mb"),
+            load_time_sec=_opt_float(r_raw, "load_time_sec"),
+            load_peak_rss_mb=_opt_float(r_raw, "load_peak_rss_mb"),
+            load_memory_delta_mb=_opt_float(r_raw, "load_memory_delta_mb"),
+            fit_peak_rss_mb=_opt_float(r_raw, "fit_peak_rss_mb"),
+            fit_memory_delta_mb=_opt_float(r_raw, "fit_memory_delta_mb"),
+            fit_peak_memory_delta_mb=_opt_float(r_raw, "fit_peak_memory_delta_mb"),
+            fit_peak_vram_mb=_opt_float(r_raw, "fit_peak_vram_mb"),
+            predict_peak_rss_mb=_opt_float(r_raw, "predict_peak_rss_mb"),
+            predict_memory_delta_mb=_opt_float(r_raw, "predict_memory_delta_mb"),
+            predict_peak_memory_delta_mb=_opt_float(r_raw, "predict_peak_memory_delta_mb"),
+            predict_peak_vram_mb=_opt_float(r_raw, "predict_peak_vram_mb"),
+            worker_core_id=_opt_int(r_raw, "worker_core_id"),
+            model_threads=_opt_int(r_raw, "model_threads"),
+            concurrent_workers=_opt_int(r_raw, "concurrent_workers"),
         )
         if isinstance(r_raw, dict)
         else None
@@ -102,11 +114,12 @@ def _dict_to_rq4_unit(raw: dict[str, Any]) -> RQ4UnitResult:
 
 
 class RQ4CheckpointStore:
-    """Manages crash-resilient streaming JSONL checkpointing of RQ4 unit results."""
+    """Manages crash-resilient, thread-safe streaming JSONL checkpointing of RQ4 unit results."""
 
     def __init__(self, checkpoints_dir: str | Path) -> None:
         self.dir = Path(checkpoints_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
+        self._write_lock = threading.Lock()
 
     def _file_path(self, rq4_mode: str) -> Path:
         return self.dir / f"rq4_{rq4_mode}_units.jsonl"
@@ -115,10 +128,11 @@ class RQ4CheckpointStore:
         """Atomically append a single RQ4 unit result to the mode-specific JSONL ledger."""
         path = self._file_path(unit.rq4_mode)
         line = json.dumps(asdict(unit), ensure_ascii=False) + "\n"
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(line)
-            handle.flush()
-            os.fsync(handle.fileno())
+        with self._write_lock:
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(line)
+                handle.flush()
+                os.fsync(handle.fileno())
 
     def load_completed_units(self, rq4_mode: str) -> dict[RQ4UnitKey, RQ4UnitResult]:
         """Load previously completed RQ4 units keyed by canonical 7-tuple."""

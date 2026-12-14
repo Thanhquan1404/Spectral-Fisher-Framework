@@ -7,7 +7,7 @@ Self-contained Jupyter notebooks for running **RQ1**, **RQ2**, and **RQ3** exper
 - [`rq1_experiment.ipynb`](rq1_experiment.ipynb) — RQ1 Effectiveness Benchmark (`scripts/run_rq1.py`)
 - [`rq2_experiment.ipynb`](rq2_experiment.ipynb) — RQ2 Robustness & Contamination Benchmark (`scripts/run_rq2.py`) with `--resume` support
 - [`rq3_experiment.ipynb`](rq3_experiment.ipynb) — RQ3 Synthetic Outlier Archetypes Benchmark (`scripts/run_rq3.py`) with Colab Pro T4/L4/A100 auto-tuning & `--resume` support
-- [`rq4_experiment.ipynb`](rq4_experiment.ipynb) — RQ4 Efficiency (`rq4_efficiency_19`/`47`) & `11_donors` 10k–500k Scalability (`scripts/run_rq4.py`) for T4 High-RAM with OOM/timeout isolation & `--resume` support
+- [`rq4_experiment.ipynb`](rq4_experiment.ipynb) — RQ4 Efficiency (`rq4_efficiency_19`/`47`) & `11_donors` 10k–500k Scalability (`scripts/run_rq4.py`) with Adaptive Hybrid physical-core isolation (`1` thread/model, `W` workers for $N \le 25\text{k}$, strict `W=1` for $N \ge 50\text{k}$, concurrent 1-GPU lane), 3-phase Loading/Fit/Predict RAM tracking, startup drift calibration, 47-dataset distribution plots, and `--resume` support
 
 ---
 

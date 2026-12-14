@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import gc
-from dataclasses import dataclass
+import queue
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -15,11 +19,13 @@ from src.application.services.rq4_aggregation import (
     compute_cross_host_calibrations,
     compute_rq4_scaling_exponents,
 )
-from src.domain.entities.experiment_config import ExperimentBundle, ModelSpec
+from src.domain.entities.experiment_config import ExperimentBundle, HardwareProfile, ModelSpec
 from src.domain.entities.experiment_results import (
     DataFold,
+    RQ4ParallelCalibrationReport,
     RQ4RunSummary,
     RQ4UnitResult,
+    UnitExecutionOutcome,
 )
 from src.domain.ports.experiment_ports import (
     CVSplitterPort,
@@ -80,20 +86,17 @@ def _resolve_repeat_seed(spec: ModelSpec, repeat_index: int, bundle: ExperimentB
     return int(seeds[(repeat_index - 1) % len(seeds)])
 
 
-def _rq4_unit_key(unit: RQ4UnitResult) -> tuple[str, str, int, str, int, int, int]:
-    return (
-        unit.rq4_mode,
-        unit.dataset_name,
-        int(unit.sample_size),
-        unit.model_name,
-        int(unit.fold_index),
-        int(unit.repeat_index),
-        int(unit.seed),
-    )
+def _is_gpu_model(spec: ModelSpec, hardware: HardwareProfile) -> bool:
+    if spec.device_policy == "cpu":
+        return False
+    if spec.family != "deep" and hardware.classical_models_force_cpu:
+        return False
+    hw_dev = hardware.device.lower()
+    return "cuda" in hw_dev or "mps" in hw_dev
 
 
 class RQ4ScalabilityUseCase:
-    """Executes RQ4A (19/47 datasets <= 10k) and RQ4B (11_donors 10k..500k) with OOM/timeout guards."""
+    """Executes RQ4A (19/47 datasets <= 10k) and RQ4B (11_donors 10k..500k) with adaptive hybrid isolation."""
 
     def __init__(
         self,
@@ -169,7 +172,15 @@ class RQ4ScalabilityUseCase:
             else None
         )
         skip_larger_on_failure = bool(opts.get("skip_larger_on_failure", True))
-        isolate_min_samples = int(opts.get("isolate_subprocess_min_samples", 50_000))
+        isolate_min_samples = int(opts.get("isolate_subprocess_min_samples", 1))
+
+        model_threads = max(1, int(opts.get("model_threads", 1)))
+        max_cpu_workers = int(opts.get("max_cpu_workers", 0))
+        parallel_max_samples = int(opts.get("parallel_max_samples", 25_000))
+        concurrent_gpu_lane = bool(opts.get("concurrent_gpu_lane", True))
+        heap_drift_recycle_mb = float(opts.get("heap_drift_recycle_mb", 64.0))
+        calibrate_parallel = bool(opts.get("calibrate_parallel", True))
+        calibration_max_drift_pct = float(opts.get("calibration_max_drift_pct", 15.0))
 
         datasets = bundle.data_pool.active_datasets()
         if not datasets:
@@ -197,6 +208,88 @@ class RQ4ScalabilityUseCase:
                     {"run_id": run_id, "host_tag": resolved_host_tag},
                 )
 
+        # Resolve topology and optional startup serial-vs-parallel calibration
+        supports_batch = callable(getattr(self.unit_runner, "execute_model_batch", None))
+        topo_fn = getattr(self.unit_runner, "resolve_worker_topology", None)
+        cal_fn = getattr(self.unit_runner, "calibrate_parallel", None)
+
+        resolved_cpu_workers = 1
+        phys_cores: list[int] = [0]
+        if supports_batch and force_subprocess is not False and callable(topo_fn):
+            resolved_cpu_workers, phys_cores = topo_fn(
+                max_cpu_workers=max_cpu_workers,
+                model_threads=model_threads,
+            )
+
+        cpu_model_count = sum(
+            1 for s in bundle.models.values() if not _is_gpu_model(s, bundle.hardware)
+        )
+        has_parallel_eligible_sizes = (
+            any(int(s) <= parallel_max_samples for s in sample_sizes)
+            if rq4_mode == "donors_ladder"
+            else (
+                bundle.data_pool.max_samples is None
+                or int(bundle.data_pool.max_samples) <= parallel_max_samples
+            )
+        )
+        effective_requested_w = (
+            min(resolved_cpu_workers, cpu_model_count)
+            if (cpu_model_count >= 2 and has_parallel_eligible_sizes)
+            else 1
+        )
+
+        parallel_cal: RQ4ParallelCalibrationReport | None = None
+        if supports_batch and force_subprocess is not False:
+            if effective_requested_w > 1 and calibrate_parallel and callable(cal_fn):
+                if tracker is not None:
+                    tracker.log(
+                        "STAGE",
+                        "CALIBRATE",
+                        f"Running startup serial (W=1) vs parallel (W={effective_requested_w}) drift calibration...",
+                        {"model_threads": model_threads, "max_drift_pct": calibration_max_drift_pct},
+                    )
+                parallel_cal = cal_fn(
+                    requested_workers=effective_requested_w,
+                    phys_cores=phys_cores,
+                    model_threads=model_threads,
+                    max_drift_pct=calibration_max_drift_pct,
+                )
+                resolved_cpu_workers = max(1, parallel_cal.effective_workers)
+                if tracker is not None:
+                    tracker.log(
+                        "INFO",
+                        "CALIBRATE",
+                        parallel_cal.notes,
+                        {
+                            "status": parallel_cal.status,
+                            "effective_workers": resolved_cpu_workers,
+                            "drift_pct": (
+                                round(parallel_cal.drift_pct, 2)
+                                if parallel_cal.drift_pct is not None
+                                else None
+                            ),
+                        },
+                    )
+            else:
+                resolved_cpu_workers = effective_requested_w
+                parallel_cal = RQ4ParallelCalibrationReport(
+                    requested_workers=effective_requested_w,
+                    effective_workers=resolved_cpu_workers,
+                    model_threads=model_threads,
+                    reference_model="SFF_OD",
+                    sample_size=3000,
+                    serial_time_sec=None,
+                    parallel_time_sec=None,
+                    drift_pct=None,
+                    stepped_down=False,
+                    status="SKIPPED",
+                    notes=(
+                        "Startup parallel calibration bypassed."
+                        if not calibrate_parallel and effective_requested_w > 1
+                        else "Single-worker serial execution active (W=1)."
+                    ),
+                )
+
         unit_results: list[RQ4UnitResult] = []
         try:
             if rq4_mode == "donors_ladder":
@@ -218,6 +311,12 @@ class RQ4ScalabilityUseCase:
                         skip_larger_on_failure=skip_larger_on_failure,
                         isolate_min_samples=isolate_min_samples,
                         force_subprocess=force_subprocess,
+                        model_threads=model_threads,
+                        resolved_cpu_workers=resolved_cpu_workers,
+                        phys_cores=phys_cores,
+                        parallel_max_samples=parallel_max_samples,
+                        concurrent_gpu_lane=concurrent_gpu_lane,
+                        heap_drift_recycle_mb=heap_drift_recycle_mb,
                         completed_map=completed_map,
                         breakdown_by_model=breakdown_by_model,
                         tracker=tracker,
@@ -242,6 +341,12 @@ class RQ4ScalabilityUseCase:
                         skip_larger_on_failure=False,
                         isolate_min_samples=isolate_min_samples,
                         force_subprocess=force_subprocess,
+                        model_threads=model_threads,
+                        resolved_cpu_workers=resolved_cpu_workers,
+                        phys_cores=phys_cores,
+                        parallel_max_samples=parallel_max_samples,
+                        concurrent_gpu_lane=concurrent_gpu_lane,
+                        heap_drift_recycle_mb=heap_drift_recycle_mb,
                         completed_map=completed_map,
                         breakdown_by_model=breakdown_by_model,
                         tracker=tracker,
@@ -284,6 +389,16 @@ class RQ4ScalabilityUseCase:
                 "predict_timeout_sec": predict_timeout_sec,
                 "skip_larger_on_failure": skip_larger_on_failure,
                 "isolate_subprocess_min_samples": isolate_min_samples,
+                "execution_policy": {
+                    "mode": "adaptive_hybrid",
+                    "model_threads": model_threads,
+                    "resolved_cpu_workers": resolved_cpu_workers,
+                    "parallel_max_samples": parallel_max_samples,
+                    "concurrent_gpu_lane": concurrent_gpu_lane,
+                    "heap_drift_recycle_mb": heap_drift_recycle_mb,
+                    "physical_cores_detected": phys_cores,
+                },
+                "parallel_calibration": asdict(parallel_cal) if parallel_cal is not None else None,
                 "datasets": list(datasets),
                 "sample_sizes": list(sample_sizes),
                 "max_samples_cap": bundle.data_pool.max_samples,
@@ -338,6 +453,7 @@ class RQ4ScalabilityUseCase:
                 scale_summaries=scale_summaries,
                 efficiency_summaries=efficiency_summaries,
                 scaling_exponents=scaling_exponents,
+                parallel_calibration=parallel_cal,
                 artifact_paths=artifact_paths,
             )
         except KeyboardInterrupt:
@@ -367,6 +483,12 @@ class RQ4ScalabilityUseCase:
         skip_larger_on_failure: bool,
         isolate_min_samples: int,
         force_subprocess: bool | None,
+        model_threads: int,
+        resolved_cpu_workers: int,
+        phys_cores: list[int],
+        parallel_max_samples: int,
+        concurrent_gpu_lane: bool,
+        heap_drift_recycle_mb: float,
         completed_map: dict[tuple[str, str, int, str, int, int, int], RQ4UnitResult],
         breakdown_by_model: dict[str, tuple[int, str]],
         tracker: ProgressTracker | None,
@@ -463,17 +585,14 @@ class RQ4ScalabilityUseCase:
                 seed=protocol.base_seed,
                 drop_constant=True,
             )
-            n_tr = int(X_train_clean.shape[0])
-            n_te = int(X_test_clean.shape[0])
-            n_feat = int(X_train_clean.shape[1])
             prepared_folds.append(
                 _PreparedRQ4Fold(
                     fold=fold,
                     X_train_normal=X_train_clean,
                     X_test=X_test_clean,
-                    n_train_samples=n_tr,
-                    n_test_samples=n_te,
-                    n_features=n_feat,
+                    n_train_samples=int(X_train_clean.shape[0]),
+                    n_test_samples=int(X_test_clean.shape[0]),
+                    n_features=int(X_train_clean.shape[1]),
                 )
             )
 
@@ -485,13 +604,107 @@ class RQ4ScalabilityUseCase:
             if force_subprocess is not None
             else (effective_size >= isolate_min_samples)
         )
-        effective_processors = (
-            2 if effective_size >= 150_000 else min(bundle.hardware.num_workers, 4)
-        )
 
+        batch_exec_fn = getattr(self.unit_runner, "execute_model_batch", None)
+        prep_bundle_fn = getattr(self.unit_runner, "prepare_folds_bundle", None)
+        if use_subprocess and callable(batch_exec_fn) and callable(prep_bundle_fn):
+            results = self._execute_task_group_hybrid_persistent(
+                bundle=bundle,
+                run_id=run_id,
+                rq4_mode=rq4_mode,
+                dataset_name=dataset_name,
+                effective_size=effective_size,
+                host_tag=host_tag,
+                prepared_folds=prepared_folds,
+                timing_repeats=timing_repeats,
+                warmup_runs=warmup_runs,
+                rss_poll_ms=rss_poll_ms,
+                fit_timeout_sec=fit_timeout_sec,
+                predict_timeout_sec=predict_timeout_sec,
+                skip_larger_on_failure=skip_larger_on_failure,
+                model_threads=model_threads,
+                resolved_cpu_workers=resolved_cpu_workers,
+                phys_cores=phys_cores,
+                parallel_max_samples=parallel_max_samples,
+                concurrent_gpu_lane=concurrent_gpu_lane,
+                heap_drift_recycle_mb=heap_drift_recycle_mb,
+                completed_map=completed_map,
+                breakdown_by_model=breakdown_by_model,
+                tracker=tracker,
+                fail_fast=fail_fast,
+            )
+        else:
+            results = self._execute_task_group_legacy(
+                bundle=bundle,
+                run_id=run_id,
+                rq4_mode=rq4_mode,
+                dataset_name=dataset_name,
+                effective_size=effective_size,
+                host_tag=host_tag,
+                prepared_folds=prepared_folds,
+                timing_repeats=timing_repeats,
+                warmup_runs=warmup_runs,
+                rss_poll_ms=rss_poll_ms,
+                fit_timeout_sec=fit_timeout_sec,
+                predict_timeout_sec=predict_timeout_sec,
+                skip_larger_on_failure=skip_larger_on_failure,
+                effective_processors=model_threads,
+                use_subprocess=use_subprocess,
+                completed_map=completed_map,
+                breakdown_by_model=breakdown_by_model,
+                tracker=tracker,
+                fail_fast=fail_fast,
+            )
+
+        del prepared_folds
+        gc.collect()
+        return results
+
+    def _execute_task_group_hybrid_persistent(
+        self,
+        *,
+        bundle: ExperimentBundle,
+        run_id: str,
+        rq4_mode: str,
+        dataset_name: str,
+        effective_size: int,
+        host_tag: str,
+        prepared_folds: list[_PreparedRQ4Fold],
+        timing_repeats: int,
+        warmup_runs: int,
+        rss_poll_ms: float,
+        fit_timeout_sec: float | None,
+        predict_timeout_sec: float | None,
+        skip_larger_on_failure: bool,
+        model_threads: int,
+        resolved_cpu_workers: int,
+        phys_cores: list[int],
+        parallel_max_samples: int,
+        concurrent_gpu_lane: bool,
+        heap_drift_recycle_mb: float,
+        completed_map: dict[tuple[str, str, int, str, int, int, int], RQ4UnitResult],
+        breakdown_by_model: dict[str, tuple[int, str]],
+        tracker: ProgressTracker | None,
+        fail_fast: bool,
+    ) -> list[RQ4UnitResult]:
+        if self.governor is not None:
+            self.governor.gate_before_step(f"{dataset_name}:{effective_size}")
+        elif self.hardware_tracker is not None:
+            self.hardware_tracker.check_safety_tripwires()
+
+        active_cpu_workers = (
+            max(1, resolved_cpu_workers) if effective_size <= parallel_max_samples else 1
+        )
+        fold_by_idx = {p.fold.fold_index: p for p in prepared_folds}
+        model_order = {name: idx for idx, name in enumerate(bundle.models.keys(), start=1)}
+        state_lock = threading.Lock()
         results: list[RQ4UnitResult] = []
+        fail_fast_errors: list[RuntimeError] = []
+
+        cpu_tasks: list[tuple[int, ModelSpec, list[tuple[int, int, int]]]] = []
+        gpu_tasks: list[tuple[int, ModelSpec, list[tuple[int, int, int]]]] = []
+
         for m_idx, (model_name, spec) in enumerate(bundle.models.items(), start=1):
-            # Check if this model already broke down at a smaller sample size
             prior_fail = breakdown_by_model.get(model_name)
             if (
                 skip_larger_on_failure
@@ -548,7 +761,282 @@ class RQ4ScalabilityUseCase:
                             )
                 continue
 
-            # Determine if any unit in this (model, dataset/size) is still uncached
+            units_todo: list[tuple[int, int, int]] = []
+            for prep in prepared_folds:
+                for r_idx in range(1, timing_repeats + 1):
+                    seed = _resolve_repeat_seed(spec, r_idx, bundle)
+                    key = (
+                        rq4_mode,
+                        dataset_name,
+                        effective_size,
+                        model_name,
+                        prep.fold.fold_index,
+                        r_idx,
+                        seed,
+                    )
+                    if key in completed_map:
+                        unit = completed_map[key]
+                        results.append(unit)
+                        if tracker is not None:
+                            self._emit_tracker_from_unit(
+                                tracker,
+                                unit,
+                                model_index=m_idx,
+                                fold_total=len(prepared_folds),
+                                timing_repeats=timing_repeats,
+                            )
+                    else:
+                        units_todo.append((prep.fold.fold_index, r_idx, seed))
+
+            if units_todo:
+                if _is_gpu_model(spec, bundle.hardware):
+                    gpu_tasks.append((m_idx, spec, units_todo))
+                else:
+                    cpu_tasks.append((m_idx, spec, units_todo))
+
+        if not cpu_tasks and not gpu_tasks:
+            return results
+
+        sweep_label_hint = f"N={effective_size:,}" if rq4_mode == "donors_ladder" else "efficiency"
+
+        if tracker is not None:
+            mode_tag = (
+                f"PARALLEL(W={active_cpu_workers}, 1-thread/model)"
+                if active_cpu_workers > 1
+                else "SERIAL(W=1, 1-thread/model)"
+            )
+            tracker.log(
+                "INFO",
+                "SCHED",
+                f"Dispatching {len(cpu_tasks)} CPU + {len(gpu_tasks)} GPU models on {dataset_name} ({sweep_label_hint}) via {mode_tag}",
+                {
+                    "sample_size": effective_size,
+                    "cpu_workers": active_cpu_workers,
+                    "model_threads": model_threads,
+                },
+            )
+
+        with tempfile.TemporaryDirectory(prefix="sff_rq4_folds_") as tmp_dir:
+            folds_npz = Path(tmp_dir) / "folds_bundle.npz"
+            self.unit_runner.prepare_folds_bundle(  # type: ignore[attr-defined]
+                folds_npz,
+                [
+                    (p.fold.fold_index, p.X_train_normal, p.X_test, p.fold.y_test)
+                    for p in prepared_folds
+                ],
+            )
+
+            core_queue: queue.Queue[list[int]] = queue.Queue()
+            for slot in range(active_cpu_workers):
+                start_c = slot * model_threads
+                c_slice = phys_cores[start_c : start_c + model_threads]
+                if not c_slice:
+                    c_slice = [phys_cores[slot % len(phys_cores)]]
+                core_queue.put(c_slice)
+
+            gpu_core_slice = [phys_cores[-1]] if phys_cores else None
+
+            def _run_one_model(
+                m_idx: int,
+                spec: ModelSpec,
+                units_todo: list[tuple[int, int, int]],
+                *,
+                is_gpu_lane: bool,
+            ) -> None:
+                c_slice = gpu_core_slice if is_gpu_lane else core_queue.get()
+                try:
+                    def _on_unit(
+                        f_idx: int, r_idx: int, seed: int, outcome: UnitExecutionOutcome
+                    ) -> None:
+                        prep = fold_by_idx[f_idx]
+                        unit = RQ4UnitResult(
+                            run_id=run_id,
+                            rq4_mode=rq4_mode,
+                            dataset_name=dataset_name,
+                            sample_size=effective_size,
+                            n_train_samples=prep.n_train_samples,
+                            n_test_samples=prep.n_test_samples,
+                            n_features=prep.n_features,
+                            model_name=spec.name,
+                            model_family=spec.family,
+                            deterministic=spec.deterministic,
+                            fold_index=f_idx,
+                            repeat_index=r_idx,
+                            seed=seed,
+                            host_tag=host_tag,
+                            execution_device=outcome.execution_device,
+                            threshold=outcome.threshold,
+                            metrics=outcome.metrics,
+                            resources=outcome.resources,
+                            status=outcome.status,
+                            error_message=outcome.error_message,
+                        )
+                        with state_lock:
+                            self._persist_unit(unit)
+                            results.append(unit)
+                            if outcome.status in ("OOM", "TIMEOUT"):
+                                prev = breakdown_by_model.get(spec.name)
+                                if prev is None or effective_size < prev[0]:
+                                    breakdown_by_model[spec.name] = (effective_size, outcome.status)
+                            elif outcome.status == "FAILED" and fail_fast:
+                                fail_fast_errors.append(
+                                    RuntimeError(outcome.error_message or f"{spec.name} failed")
+                                )
+                            if tracker is not None:
+                                self._emit_tracker_from_unit(
+                                    tracker,
+                                    unit,
+                                    model_index=m_idx,
+                                    fold_total=len(prepared_folds),
+                                    timing_repeats=timing_repeats,
+                                )
+
+                    self.unit_runner.execute_model_batch(  # type: ignore[attr-defined]
+                        spec=spec,
+                        hardware=bundle.hardware,
+                        folds_npz_path=folds_npz,
+                        units_todo=units_todo,
+                        calibration_nu=bundle.protocol.calibration_nu,
+                        model_threads=model_threads,
+                        core_ids=c_slice,
+                        concurrent_workers=1 if is_gpu_lane else active_cpu_workers,
+                        warmup_runs=warmup_runs,
+                        fit_timeout_sec=fit_timeout_sec,
+                        predict_timeout_sec=predict_timeout_sec,
+                        poll_interval_ms=rss_poll_ms,
+                        heap_drift_recycle_mb=heap_drift_recycle_mb,
+                        on_unit_complete=_on_unit,
+                    )
+                finally:
+                    if not is_gpu_lane:
+                        core_queue.put(c_slice)
+
+            def _run_gpu_lane() -> None:
+                for m_idx, spec, units_todo in gpu_tasks:
+                    if fail_fast_errors:
+                        break
+                    with state_lock:
+                        if self.governor is not None:
+                            self.governor.gate_before_step(
+                                f"{dataset_name}:{effective_size}:{spec.name}"
+                            )
+                    _run_one_model(m_idx, spec, units_todo, is_gpu_lane=True)
+
+            if concurrent_gpu_lane and cpu_tasks and gpu_tasks:
+                with ThreadPoolExecutor(max_workers=active_cpu_workers) as cpu_pool, ThreadPoolExecutor(
+                    max_workers=1
+                ) as gpu_pool:
+                    gpu_future = gpu_pool.submit(_run_gpu_lane)
+                    cpu_futures = [
+                        cpu_pool.submit(_run_one_model, m_idx, spec, todo, is_gpu_lane=False)
+                        for m_idx, spec, todo in cpu_tasks
+                    ]
+                    for fut in cpu_futures:
+                        fut.result()
+                    gpu_future.result()
+            else:
+                if cpu_tasks:
+                    with ThreadPoolExecutor(max_workers=active_cpu_workers) as cpu_pool:
+                        cpu_futures = [
+                            cpu_pool.submit(_run_one_model, m_idx, spec, todo, is_gpu_lane=False)
+                            for m_idx, spec, todo in cpu_tasks
+                        ]
+                        for fut in cpu_futures:
+                            fut.result()
+                if gpu_tasks:
+                    _run_gpu_lane()
+
+        if fail_fast_errors:
+            raise fail_fast_errors[0]
+
+        results.sort(
+            key=lambda u: (model_order.get(u.model_name, 999), u.fold_index, u.repeat_index)
+        )
+        return results
+
+    def _execute_task_group_legacy(
+        self,
+        *,
+        bundle: ExperimentBundle,
+        run_id: str,
+        rq4_mode: str,
+        dataset_name: str,
+        effective_size: int,
+        host_tag: str,
+        prepared_folds: list[_PreparedRQ4Fold],
+        timing_repeats: int,
+        warmup_runs: int,
+        rss_poll_ms: float,
+        fit_timeout_sec: float | None,
+        predict_timeout_sec: float | None,
+        skip_larger_on_failure: bool,
+        effective_processors: int,
+        use_subprocess: bool,
+        completed_map: dict[tuple[str, str, int, str, int, int, int], RQ4UnitResult],
+        breakdown_by_model: dict[str, tuple[int, str]],
+        tracker: ProgressTracker | None,
+        fail_fast: bool,
+    ) -> list[RQ4UnitResult]:
+        """Sequential fallback used for `--no-isolate-subprocess` or test unit-runner mocks."""
+        protocol = bundle.protocol
+        results: list[RQ4UnitResult] = []
+        for m_idx, (model_name, spec) in enumerate(bundle.models.items(), start=1):
+            prior_fail = breakdown_by_model.get(model_name)
+            if (
+                skip_larger_on_failure
+                and rq4_mode == "donors_ladder"
+                and prior_fail is not None
+                and effective_size > prior_fail[0]
+            ):
+                skip_reason = (
+                    f"Auto-skipped at N={effective_size:,} after {prior_fail[1]} at N={prior_fail[0]:,}."
+                )
+                for prep in prepared_folds:
+                    for r_idx in range(1, timing_repeats + 1):
+                        seed = _resolve_repeat_seed(spec, r_idx, bundle)
+                        key = (
+                            rq4_mode,
+                            dataset_name,
+                            effective_size,
+                            model_name,
+                            prep.fold.fold_index,
+                            r_idx,
+                            seed,
+                        )
+                        if key in completed_map:
+                            unit = completed_map[key]
+                        else:
+                            unit = RQ4UnitResult(
+                                run_id=run_id,
+                                rq4_mode=rq4_mode,
+                                dataset_name=dataset_name,
+                                sample_size=effective_size,
+                                n_train_samples=prep.n_train_samples,
+                                n_test_samples=prep.n_test_samples,
+                                n_features=prep.n_features,
+                                model_name=model_name,
+                                model_family=spec.family,
+                                deterministic=spec.deterministic,
+                                fold_index=prep.fold.fold_index,
+                                repeat_index=r_idx,
+                                seed=seed,
+                                host_tag=host_tag,
+                                execution_device=bundle.hardware.device,
+                                status="SKIPPED_AFTER_FAILURE",
+                                error_message=skip_reason,
+                            )
+                            self._persist_unit(unit)
+                        results.append(unit)
+                        if tracker is not None:
+                            self._emit_tracker_from_unit(
+                                tracker,
+                                unit,
+                                model_index=m_idx,
+                                fold_total=len(prepared_folds),
+                                timing_repeats=timing_repeats,
+                            )
+                continue
+
             pending_any = any(
                 (
                     rq4_mode,
@@ -738,8 +1226,6 @@ class RQ4ScalabilityUseCase:
                     elif outcome.status == "FAILED" and fail_fast:
                         raise RuntimeError(outcome.error_message or f"{model_name} failed")
 
-        del prepared_folds
-        gc.collect()
         return results
 
     def _persist_unit(self, unit: RQ4UnitResult) -> None:

@@ -46,7 +46,7 @@ class AuthorBaselineModelAdapter:
         return self._capabilities
 
     def fit(self, X_train: Any, y_train: Any | None = None) -> ModelPort:
-        seed_runtime_generators(self._seed)
+        seed_runtime_generators(self._seed, seed_torch=(self._loaded.family == "deep"))
         X_arr = np.asarray(X_train)
         self._raw.fit(X_arr)
         self._fitted = True

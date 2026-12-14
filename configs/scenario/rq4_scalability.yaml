@@ -1,7 +1,7 @@
 # RQ4: Computational efficiency (19/47 datasets capped at 10k) and 11_donors sample ladder (10k to 500k).
 scenario_name: "rq4_scalability"
 rq_id: "RQ4"
-description: "Measure train/inference latency, throughput, true peak RAM/VRAM, and detection resilience across 19/47 datasets (max 10k) and 11_donors sample ladder (10k to 500k)."
+description: "Measure 3-phase (load/fit/predict) latency, throughput, true peak RAM/VRAM, and detection resilience across 19/47 datasets (max 10k) and 11_donors sample ladder (10k to 500k)."
 
 metrics:
   - "train_time_sec"
@@ -19,14 +19,21 @@ metrics:
 options:
   rq4_mode: "donors_ladder"         # "dataset_efficiency" | "donors_ladder"
   timing_repeats: 5                 # 5 repeats x 5 folds = 25 timed runs per model & dataset/size
-  warmup_runs: 1                    # 1 untimed warmup pass before timed measurement
+  warmup_runs: 1                    # 1 in-process warmup pass before timed measurement
   track_memory_mb: true
   rss_poll_interval_ms: 15.0        # Background RSS polling interval for true transient peak
   fit_timeout_sec: 600.0            # Per-unit fit timeout guard in seconds (null disables)
   predict_timeout_sec: 300.0        # Per-unit inference timeout guard in seconds (null disables)
   skip_larger_on_failure: true      # On TIMEOUT/OOM at size N_k, auto-skip N > N_k for that model
-  isolate_subprocess_min_samples: 10000  # Uniform clean-heap spawn worker isolation across the entire 10k..500k Donors ladder
-  disable_batched_gpu: true         # Strict 1-model isolation for accurate RQ4 profiling
+  isolate_subprocess_min_samples: 1 # Uniform clean persistent worker isolation across all dataset sizes
+  model_threads: 1                  # Strict 1 thread per CPU model (ECOD/COPOD always locked to 1)
+  max_cpu_workers: 0                # 0 = auto disjoint physical cores (reserves 2 cores on >=6-core hosts, max 4)
+  parallel_max_samples: 25000       # Disjoint physical-core parallel for N<=25k; strict W=1 serial for N>=50k
+  concurrent_gpu_lane: true         # Run 1-model GPU lane concurrently with CPU workers
+  heap_drift_recycle_mb: 64.0       # Recycle persistent worker when post-GC RSS drifts >64 MB above baseline
+  calibrate_parallel: true          # Verify W=1 vs W parallel timing drift on startup
+  calibration_max_drift_pct: 15.0   # Auto-step W down by 1 if parallel drift exceeds threshold
+  disable_batched_gpu: true         # Strict 1-model GPU isolation for accurate RQ4 VRAM/timing profiling
   donors_subset_sizes:
     - 10000
     - 25000

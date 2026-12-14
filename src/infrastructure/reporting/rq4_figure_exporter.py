@@ -127,6 +127,26 @@ def _add_reference_slopes(ax: plt.Axes, sizes: Sequence[int], baseline_y: float)
     ax.plot(xs, ref_n2, linestyle="-.", color="#94a3b8", linewidth=1.2, label=r"Ref $O(N^2)$")
 
 
+def _boxplot_horizontal(ax: plt.Axes, data: list[list[float]], positions: np.ndarray) -> dict[str, Any]:
+    """Call ax.boxplot horizontally without triggering Matplotlib 3.11+ deprecation warnings."""
+    import inspect
+
+    kwargs: dict[str, Any] = {
+        "positions": positions,
+        "widths": 0.52,
+        "patch_artist": True,
+        "showfliers": False,
+        "medianprops": {"color": "#0f172a", "linewidth": 1.8},
+        "whiskerprops": {"linewidth": 1.0, "color": "#475569"},
+        "capprops": {"linewidth": 1.0, "color": "#475569"},
+    }
+    if "orientation" in inspect.signature(ax.boxplot).parameters:
+        kwargs["orientation"] = "horizontal"
+    else:
+        kwargs["vert"] = False
+    return ax.boxplot(data, **kwargs)
+
+
 class MatplotlibRQ4FigureExporter:
     """Renders RQ4 temporal scaling, memory scaling, scale resilience, Pareto, and throughput figures."""
 
@@ -167,6 +187,15 @@ class MatplotlibRQ4FigureExporter:
         if rq4_mode in ("dataset_efficiency", "combined") and efficiency_summaries:
             artifacts.update(self._render_pareto_scatter(out_dir, efficiency_summaries))
             artifacts.update(self._render_throughput_speedup_bars(out_dir, efficiency_summaries))
+            rq4a_rows = [
+                r
+                for r in scale_summaries
+                if rq4_mode == "dataset_efficiency"
+                or (r.sample_size <= 10_000 and "donor" not in r.dataset_name.lower())
+            ]
+            if rq4a_rows:
+                artifacts.update(self._render_time_distribution_47datasets(out_dir, rq4a_rows))
+                artifacts.update(self._render_memory_distribution_47datasets(out_dir, rq4a_rows))
 
         return artifacts
 
@@ -320,13 +349,20 @@ class MatplotlibRQ4FigureExporter:
 
         all_sizes = sorted({r.sample_size for r in rows})
         has_vram = any(r.peak_vram_mb_mean is not None for r in rows)
-        n_panels = 3 if has_vram else 2
-        fig, axes = plt.subplots(n_panels, 1, figsize=(10.5, 4.0 * n_panels), sharex=True)
-        if n_panels == 2:
-            ax_rss, ax_delta = axes
-            ax_vram = None
-        else:
-            ax_rss, ax_delta, ax_vram = axes
+        has_3phase = any(
+            r.fit_peak_memory_delta_mb_mean is not None
+            or r.predict_peak_memory_delta_mb_mean is not None
+            for r in rows
+        )
+        n_panels = 2 + (1 if has_3phase else 0) + (1 if has_vram else 0)
+        fig, axes = plt.subplots(n_panels, 1, figsize=(10.5, 3.8 * n_panels), sharex=True)
+        ax_idx = 0
+        ax_rss = axes[ax_idx]; ax_idx += 1
+        ax_fit_delta = axes[ax_idx]; ax_idx += 1
+        ax_pred_delta = axes[ax_idx] if has_3phase else None
+        if has_3phase:
+            ax_idx += 1
+        ax_vram = axes[ax_idx] if has_vram else None
 
         ordered_models = sorted(
             by_model.keys(),
@@ -341,8 +377,17 @@ class MatplotlibRQ4FigureExporter:
             xs = np.array([r.sample_size for r in ok_rows], dtype=float)
             rss_m = np.array([float(r.peak_memory_mb_mean or 0.0) for r in ok_rows], dtype=float)
             rss_s = np.array([float(r.peak_memory_mb_std or 0.0) for r in ok_rows], dtype=float)
-            pdelta_m = np.array(
-                [float(r.peak_memory_delta_mb_mean or 0.0) for r in ok_rows], dtype=float
+
+            fit_d = np.array(
+                [
+                    float(
+                        r.fit_peak_memory_delta_mb_mean
+                        if r.fit_peak_memory_delta_mb_mean is not None
+                        else (r.peak_memory_delta_mb_mean or 0.0)
+                    )
+                    for r in ok_rows
+                ],
+                dtype=float,
             )
             pdelta_s = np.array(
                 [float(r.peak_memory_delta_mb_std or 0.0) for r in ok_rows], dtype=float
@@ -359,14 +404,24 @@ class MatplotlibRQ4FigureExporter:
                 alpha=0.14 if is_sff else 0.07,
             )
 
-            ax_delta.plot(xs, pdelta_m, label=lbl, **style)
-            ax_delta.fill_between(
+            ax_fit_delta.plot(xs, fit_d, label=lbl, **style)
+            ax_fit_delta.fill_between(
                 xs,
-                np.maximum(pdelta_m - pdelta_s, 0.0),
-                pdelta_m + pdelta_s,
+                np.maximum(fit_d - pdelta_s, 0.0),
+                fit_d + pdelta_s,
                 color=style["color"],
                 alpha=0.14 if is_sff else 0.07,
             )
+
+            if ax_pred_delta is not None:
+                pred_rows = [r for r in ok_rows if r.predict_peak_memory_delta_mb_mean is not None]
+                if pred_rows:
+                    p_xs = np.array([r.sample_size for r in pred_rows], dtype=float)
+                    p_ys = np.array(
+                        [float(r.predict_peak_memory_delta_mb_mean or 0.0) for r in pred_rows],
+                        dtype=float,
+                    )
+                    ax_pred_delta.plot(p_xs, p_ys, label=lbl, **style)
 
             if ax_vram is not None:
                 vram_rows = [r for r in ok_rows if r.peak_vram_mb_mean is not None]
@@ -379,17 +434,27 @@ class MatplotlibRQ4FigureExporter:
         ax_rss.set_title("Peak Process Resident Memory (RSS)", fontsize=11, fontweight="bold")
         _format_k_axis(ax_rss, all_sizes)
 
-        ax_delta.set_ylabel("Peak Fit Memory Delta (MB)", fontsize=10)
-        ax_delta.set_title("Transient Fit Memory Spike Above Baseline", fontsize=11, fontweight="bold")
-        _format_k_axis(ax_delta, all_sizes)
+        ax_fit_delta.set_ylabel("Fit Peak Delta (MB)", fontsize=10)
+        ax_fit_delta.set_title(
+            "Fit-Phase Net Memory Spike Above Baseline"
+            if has_3phase
+            else "Transient Fit Memory Spike Above Baseline",
+            fontsize=11,
+            fontweight="bold",
+        )
+        _format_k_axis(ax_fit_delta, all_sizes)
+
+        if ax_pred_delta is not None:
+            ax_pred_delta.set_ylabel("Predict Peak Delta (MB)", fontsize=10)
+            ax_pred_delta.set_title("Predict-Phase Net Memory Spike Above Baseline", fontsize=11, fontweight="bold")
+            _format_k_axis(ax_pred_delta, all_sizes)
 
         if ax_vram is not None:
             ax_vram.set_ylabel("Peak GPU VRAM (MB)", fontsize=10)
             ax_vram.set_title("Peak CUDA Allocated VRAM (Deep Models)", fontsize=11, fontweight="bold")
             _format_k_axis(ax_vram, all_sizes)
-            ax_vram.set_xlabel("Sample Size $N$ (11_donors)", fontsize=10)
-        else:
-            ax_delta.set_xlabel("Sample Size $N$ (11_donors)", fontsize=10)
+
+        axes[-1].set_xlabel("Sample Size $N$ (11_donors)", fontsize=10)
 
         handles, labels = ax_rss.get_legend_handles_labels()
         fig.legend(
@@ -642,3 +707,195 @@ class MatplotlibRQ4FigureExporter:
         )
         fig.tight_layout()
         return _save_both(fig, out_dir, "rq4a_throughput_speedup_bars")
+
+    def _render_time_distribution_47datasets(
+        self,
+        out_dir: Path,
+        rows: Sequence[RQ4ScaleSummary],
+    ) -> dict[str, str]:
+        by_model: dict[str, list[RQ4ScaleSummary]] = defaultdict(list)
+        for r in rows:
+            if r.n_runs_ok > 0 and r.time_train_mean is not None and r.time_test_mean is not None:
+                by_model[r.model_name].append(r)
+        if not by_model:
+            return {}
+
+        ordered_models = sorted(
+            by_model.keys(),
+            key=lambda m: float(np.median([float(r.time_train_mean or 0.0) for r in by_model[m]])),
+            reverse=True,
+        )
+        n_ds = max((len(v) for v in by_model.values()), default=0)
+        fig, axes = plt.subplots(
+            1,
+            2,
+            figsize=(14.0, max(5.0, 0.40 * len(ordered_models) + 1.8)),
+            sharey=True,
+        )
+        rng = np.random.default_rng(42)
+
+        for ax, attr, title_str in (
+            (axes[0], "time_train_mean", "Training Time Distribution across Datasets"),
+            (axes[1], "time_test_mean", "Inference Time Distribution across Datasets"),
+        ):
+            box_data = [
+                [max(float(getattr(r, attr)), 1e-5) for r in by_model[m]]
+                for m in ordered_models
+            ]
+            bp = _boxplot_horizontal(ax, box_data, np.arange(len(ordered_models)))
+            for idx, (patch, m_name) in enumerate(zip(bp["boxes"], ordered_models)):
+                is_sff = m_name.upper().startswith("SFF")
+                fam_key = "proposed" if is_sff else by_model[m_name][0].model_family.lower()
+                col = _FAMILY_COLORS.get(fam_key, "#475569")
+                patch.set_facecolor(col)
+                patch.set_alpha(0.45 if is_sff else 0.25)
+                patch.set_edgecolor(col)
+                patch.set_linewidth(1.6 if is_sff else 1.0)
+
+                vals = np.array(box_data[idx], dtype=float)
+                jitter = rng.uniform(-0.18, 0.18, size=len(vals))
+                ax.scatter(
+                    vals,
+                    np.full(len(vals), idx, dtype=float) + jitter,
+                    color=col,
+                    alpha=0.55 if is_sff else 0.38,
+                    s=16 if is_sff else 11,
+                    zorder=5,
+                )
+
+            ax.set_xscale("log")
+            ax.xaxis.set_minor_formatter(mticker.NullFormatter())
+            ax.set_xlabel("Seconds per Fold (log scale)", fontsize=10)
+            ax.set_title(title_str, fontsize=11, fontweight="bold")
+            ax.grid(True, axis="x", which="both", linestyle="--", linewidth=0.5, alpha=0.45)
+
+        axes[0].set_yticks(np.arange(len(ordered_models)))
+        axes[0].set_yticklabels(ordered_models, fontsize=9)
+        for tick_label in axes[0].get_yticklabels():
+            if tick_label.get_text().upper().startswith("SFF"):
+                tick_label.set_fontweight("bold")
+                tick_label.set_color("#15803d")
+
+        fig.suptitle(
+            f"RQ4A Per-Model Runtime Distribution across {n_ds} Datasets (N<=10k)",
+            fontsize=13,
+            fontweight="bold",
+            y=1.01,
+        )
+        fig.tight_layout()
+        return _save_both(fig, out_dir, "rq4a_time_distribution_47datasets")
+
+    def _render_memory_distribution_47datasets(
+        self,
+        out_dir: Path,
+        rows: Sequence[RQ4ScaleSummary],
+    ) -> dict[str, str]:
+        by_model: dict[str, list[RQ4ScaleSummary]] = defaultdict(list)
+        for r in rows:
+            if r.n_runs_ok > 0 and r.peak_memory_mb_mean is not None:
+                by_model[r.model_name].append(r)
+        if not by_model:
+            return {}
+
+        ordered_models = sorted(
+            by_model.keys(),
+            key=lambda m: float(np.median([float(r.peak_memory_mb_mean or 0.0) for r in by_model[m]])),
+            reverse=True,
+        )
+        n_ds = max((len(v) for v in by_model.values()), default=0)
+        has_3phase = any(
+            r.load_memory_delta_mb_mean is not None
+            or r.fit_peak_memory_delta_mb_mean is not None
+            or r.predict_peak_memory_delta_mb_mean is not None
+            for r in rows
+        )
+
+        fig, axes = plt.subplots(
+            1,
+            2,
+            figsize=(14.0, max(5.0, 0.42 * len(ordered_models) + 1.8)),
+            sharey=True,
+        )
+        rng = np.random.default_rng(7)
+        y_pos = np.arange(len(ordered_models))
+
+        # Left: Peak RSS distribution across datasets
+        rss_data = [
+            [float(r.peak_memory_mb_mean or 0.0) for r in by_model[m]]
+            for m in ordered_models
+        ]
+        bp = _boxplot_horizontal(axes[0], rss_data, y_pos)
+        for idx, (patch, m_name) in enumerate(zip(bp["boxes"], ordered_models)):
+            is_sff = m_name.upper().startswith("SFF")
+            fam_key = "proposed" if is_sff else by_model[m_name][0].model_family.lower()
+            col = _FAMILY_COLORS.get(fam_key, "#475569")
+            patch.set_facecolor(col)
+            patch.set_alpha(0.45 if is_sff else 0.25)
+            patch.set_edgecolor(col)
+            vals = np.array(rss_data[idx], dtype=float)
+            axes[0].scatter(
+                vals,
+                np.full(len(vals), idx, dtype=float) + rng.uniform(-0.18, 0.18, size=len(vals)),
+                color=col,
+                alpha=0.45,
+                s=13,
+                zorder=5,
+            )
+        axes[0].set_xlabel("Peak Resident Set Size (MB)", fontsize=10)
+        axes[0].set_title("Peak Process RSS across Datasets", fontsize=11, fontweight="bold")
+        axes[0].grid(True, axis="x", linestyle="--", linewidth=0.5, alpha=0.45)
+
+        # Right: Median 3-phase net memory footprint breakdown (Loading / Fit / Predict)
+        if has_3phase:
+            load_meds = [
+                float(np.median([float(r.load_memory_delta_mb_mean or 0.0) for r in by_model[m]]))
+                for m in ordered_models
+            ]
+            fit_meds = [
+                float(np.median([float(r.fit_peak_memory_delta_mb_mean or 0.0) for r in by_model[m]]))
+                for m in ordered_models
+            ]
+            pred_meds = [
+                float(np.median([float(r.predict_peak_memory_delta_mb_mean or 0.0) for r in by_model[m]]))
+                for m in ordered_models
+            ]
+            bar_h = 0.25
+            axes[1].barh(y_pos + bar_h, load_meds, height=bar_h, color="#64748b", label="Loading Peak Δ (MB)")
+            axes[1].barh(y_pos, fit_meds, height=bar_h, color="#2563eb", label="Fit Peak Δ (MB)")
+            axes[1].barh(y_pos - bar_h, pred_meds, height=bar_h, color="#16a34a", label="Predict Peak Δ (MB)")
+            max_bar = max([*load_meds, *fit_meds, *pred_meds, 0.1])
+            axes[1].set_xlim(0.0, max_bar * 1.15)
+            axes[1].legend(
+                loc="upper center",
+                bbox_to_anchor=(0.5, -0.14),
+                ncol=3,
+                fontsize=8.5,
+                frameon=True,
+            )
+            axes[1].set_title("Median 3-Phase Net Memory Spike (Load / Fit / Predict)", fontsize=11, fontweight="bold")
+        else:
+            delta_meds = [
+                float(np.median([float(r.peak_memory_delta_mb_mean or 0.0) for r in by_model[m]]))
+                for m in ordered_models
+            ]
+            axes[1].barh(y_pos, delta_meds, height=0.52, color="#2563eb", alpha=0.8)
+            axes[1].set_title("Median Net Memory Delta Above Baseline", fontsize=11, fontweight="bold")
+
+        axes[1].set_xlabel("Net Memory Above Clean Baseline (MB)", fontsize=10)
+        axes[1].grid(True, axis="x", linestyle="--", linewidth=0.5, alpha=0.45)
+
+        axes[0].set_yticks(y_pos)
+        axes[0].set_yticklabels(ordered_models, fontsize=9)
+        for tick_label in axes[0].get_yticklabels():
+            if tick_label.get_text().upper().startswith("SFF"):
+                tick_label.set_fontweight("bold")
+                tick_label.set_color("#15803d")
+
+        fig.suptitle(
+            f"RQ4A Per-Model Memory Footprint across {n_ds} Datasets (N<=10k)",
+            fontsize=13,
+            fontweight="bold",
+            y=1.01,
+        )
+        fig.tight_layout()
+        return _save_both(fig, out_dir, "rq4a_memory_distribution_47datasets")

@@ -82,7 +82,7 @@ class EvaluationMetrics:
 
 @dataclass(frozen=True)
 class UnitResourceMetrics:
-    """Measured runtime and RSS/VRAM memory consumption for one fit+evaluation unit."""
+    """Measured runtime and 3-phase (load/fit/predict) RSS/VRAM consumption for one unit."""
 
     time_train: float
     time_test: float
@@ -93,6 +93,22 @@ class UnitResourceMetrics:
     peak_vram_mb: float | None = None
     train_throughput_sps: float | None = None
     test_throughput_sps: float | None = None
+    # 3-phase (loading, fit, predict) & isolation telemetry (optional for backward compatibility)
+    baseline_rss_mb: float | None = None
+    load_time_sec: float | None = None
+    load_peak_rss_mb: float | None = None
+    load_memory_delta_mb: float | None = None
+    fit_peak_rss_mb: float | None = None
+    fit_memory_delta_mb: float | None = None
+    fit_peak_memory_delta_mb: float | None = None
+    fit_peak_vram_mb: float | None = None
+    predict_peak_rss_mb: float | None = None
+    predict_memory_delta_mb: float | None = None
+    predict_peak_memory_delta_mb: float | None = None
+    predict_peak_vram_mb: float | None = None
+    worker_core_id: int | None = None
+    model_threads: int | None = None
+    concurrent_workers: int | None = None
 
     def __post_init__(self) -> None:
         if min(self.time_train, self.time_test, self.time_total, self.peak_memory_mb) < 0.0:
@@ -101,6 +117,8 @@ class UnitResourceMetrics:
             raise ValueError("peak_memory_delta_mb must be non-negative when set.")
         if self.peak_vram_mb is not None and self.peak_vram_mb < 0.0:
             raise ValueError("peak_vram_mb must be non-negative when set.")
+        if self.load_time_sec is not None and self.load_time_sec < 0.0:
+            raise ValueError("load_time_sec must be non-negative when set.")
 
 
 @dataclass(frozen=True)
@@ -561,6 +579,12 @@ class RQ4ScaleSummary:
     aucpr_std: float | None
     f1_mean: float | None
     recall_mean: float | None
+    load_time_mean: float | None = None
+    load_memory_delta_mb_mean: float | None = None
+    fit_peak_rss_mb_mean: float | None = None
+    fit_peak_memory_delta_mb_mean: float | None = None
+    predict_peak_rss_mb_mean: float | None = None
+    predict_peak_memory_delta_mb_mean: float | None = None
 
 
 @dataclass(frozen=True)
@@ -607,6 +631,39 @@ class RQ4ModelEfficiencySummary:
     aucpr_mean: float | None
     is_pareto_aucroc: bool = False
     is_pareto_aucpr: bool = False
+    time_train_median: float | None = None
+    time_train_iqr: float | None = None
+    time_train_p90: float | None = None
+    time_train_min: float | None = None
+    time_train_max: float | None = None
+    time_test_median: float | None = None
+    time_test_iqr: float | None = None
+    time_test_p90: float | None = None
+    time_test_min: float | None = None
+    time_test_max: float | None = None
+    time_total_median: float | None = None
+    time_total_iqr: float | None = None
+    time_total_p90: float | None = None
+    load_memory_delta_mb_mean: float | None = None
+    fit_peak_memory_delta_mb_mean: float | None = None
+    predict_peak_memory_delta_mb_mean: float | None = None
+
+
+@dataclass(frozen=True)
+class RQ4ParallelCalibrationReport:
+    """Result of startup serial (W=1) vs. disjoint physical-core parallel (W>1) drift check."""
+
+    requested_workers: int
+    effective_workers: int
+    model_threads: int
+    reference_model: str
+    sample_size: int
+    serial_time_sec: float | None
+    parallel_time_sec: float | None
+    drift_pct: float | None
+    stepped_down: bool = False
+    status: str = "OK"
+    notes: str = ""
 
 
 @dataclass(frozen=True)
@@ -663,4 +720,5 @@ class RQ4RunSummary:
     scale_summaries: tuple[RQ4ScaleSummary, ...] = ()
     efficiency_summaries: tuple[RQ4ModelEfficiencySummary, ...] = ()
     scaling_exponents: tuple[RQ4ScalingExponent, ...] = ()
+    parallel_calibration: RQ4ParallelCalibrationReport | None = None
     artifact_paths: dict[str, str] = field(default_factory=dict)
