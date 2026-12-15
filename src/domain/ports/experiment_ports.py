@@ -272,7 +272,7 @@ class ResultPersistencePort(Protocol):
         scaling_exponents: Sequence[RQ4ScalingExponent] = (),
         cross_host_calibrations: Sequence[RQ4CrossHostCalibration] = (),
     ) -> dict[str, str]:
-        """Persist RQ4 folds, scale/efficiency summaries, exponents, and LaTeX/env snippets."""
+        """Persist RQ4 folds, scale/efficiency summaries, exponents, and environment protocol docs."""
 
 
 @runtime_checkable

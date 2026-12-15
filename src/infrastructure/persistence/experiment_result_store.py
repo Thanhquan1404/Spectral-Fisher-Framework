@@ -29,11 +29,103 @@ from src.domain.entities.experiment_results import (
     RQ4UnitResult,
     StatisticalTestReport,
 )
-from src.infrastructure.reporting.rq4_latex_formatter import (
-    build_environment_protocol_docs,
-    build_rq4a_latex_table,
-    build_rq4b_latex_table,
-)
+
+
+def _build_rq4_environment_protocol_md(
+    setup_metadata: dict[str, Any],
+    *,
+    cross_host_calibrations: Sequence[RQ4CrossHostCalibration] = (),
+) -> str:
+    """Generate Markdown environment and run-count protocol disclosure (no LaTeX)."""
+    n_splits = int(setup_metadata.get("n_splits", 5))
+    timing_repeats = int(setup_metadata.get("timing_repeats", 5))
+    warmup_runs = int(setup_metadata.get("warmup_runs", 1))
+    total_timed = n_splits * timing_repeats
+    rq4_mode = str(setup_metadata.get("rq4_mode", "donors_ladder"))
+    fit_timeout = setup_metadata.get("fit_timeout_sec")
+    predict_timeout = setup_metadata.get("predict_timeout_sec")
+    hosts: dict[str, dict[str, Any]] = dict(setup_metadata.get("hosts", {}))
+    model_hosts: dict[str, str] = dict(setup_metadata.get("model_hosts", {}))
+    exec_policy = setup_metadata.get("execution_policy")
+    parallel_cal = setup_metadata.get("parallel_calibration")
+    parallel_cals = setup_metadata.get("parallel_calibrations", {})
+
+    md_lines = [
+        "# RQ4 Experimental Environment & Run-Count Protocol",
+        "",
+        f"- **Scenario Mode:** `{rq4_mode}`",
+        f"- **Timed Runs per Setting:** `{n_splits}` stratified folds x `{timing_repeats}` repeats = **`{total_timed}` timed runs** (+ `{warmup_runs}` untimed warmup run)",
+        f"- **Timeout Guards:** `fit_timeout_sec={fit_timeout}`, `predict_timeout_sec={predict_timeout}`",
+    ]
+    if isinstance(exec_policy, dict):
+        md_lines.append(
+            f"- **Execution Policy:** `{exec_policy.get('mode', 'adaptive_hybrid')}` "
+            f"(`model_threads={exec_policy.get('model_threads', 1)}`, "
+            f"`cpu_workers={exec_policy.get('resolved_cpu_workers', 1)}` for N <= {exec_policy.get('parallel_max_samples', 25000):,}, "
+            f"strict `W=1` above; `heap_drift_recycle_mb={exec_policy.get('heap_drift_recycle_mb', 64.0)}`)"
+        )
+    if isinstance(parallel_cal, dict):
+        md_lines.append(
+            f"- **Parallel Drift Calibration:** `status={parallel_cal.get('status')}` | "
+            f"`effective_workers={parallel_cal.get('effective_workers')}` | "
+            f"`drift_pct={parallel_cal.get('drift_pct')}` | {parallel_cal.get('notes', '')}"
+        )
+    elif isinstance(parallel_cals, dict) and parallel_cals:
+        for h_k, cal_d in sorted(parallel_cals.items()):
+            md_lines.append(
+                f"- **Parallel Drift Calibration (`{h_k}`):** `status={cal_d.get('status')}` | "
+                f"`effective_workers={cal_d.get('effective_workers')}` | `drift_pct={cal_d.get('drift_pct')}`"
+            )
+
+    md_lines.extend(["", "## Execution Hosts"])
+    if not hosts:
+        hw = setup_metadata.get("hardware_details", {})
+        if hw:
+            hosts[str(setup_metadata.get("host_tag", "default"))] = hw
+
+    for h_tag, hw in sorted(hosts.items()):
+        os_str = f"{hw.get('os_name', 'Unknown')} {hw.get('os_release', '')}".strip()
+        cpu_str = hw.get("cpu_brand") or f"{hw.get('cpu_count', '?')} logical cores"
+        cores_str = (
+            f"{hw.get('cpu_physical_cores')} physical / {hw.get('cpu_count')} logical cores"
+            if hw.get("cpu_physical_cores")
+            else f"{hw.get('cpu_count', '?')} logical cores"
+        )
+        ram_str = f"{hw.get('host_ram_gb')} GB RAM" if hw.get("host_ram_gb") else "RAM unknown"
+        gpu_str = (
+            f"{hw.get('gpu_name')} ({hw.get('gpu_vram_gb')} GB VRAM, CUDA {hw.get('cuda_version')})"
+            if hw.get("gpu_name")
+            else "CPU-only"
+        )
+        libs = hw.get("library_versions", {})
+        lib_str = ", ".join(f"{k}=={v}" for k, v in libs.items() if v is not None)
+        assigned_models = sorted(m for m, ht in model_hosts.items() if ht == h_tag)
+        md_lines.extend(
+            [
+                f"### Host `{h_tag}`",
+                f"- **OS:** {os_str}",
+                f"- **CPU:** {cpu_str} ({cores_str})",
+                f"- **Host Memory:** {ram_str}",
+                f"- **GPU:** {gpu_str}",
+                f"- **Python:** `{hw.get('python_version', 'unknown')}`",
+                f"- **Libraries:** {lib_str or 'N/A'}",
+                f"- **Models Executed:** {', '.join(assigned_models) if assigned_models else 'All active models'}",
+                "",
+            ]
+        )
+
+    if cross_host_calibrations:
+        md_lines.extend(["## Cross-Host Calibration Anchor", ""])
+        for cal in cross_host_calibrations:
+            md_lines.append(
+                f"- `{cal.model_name}` on `{cal.dataset_name}` (N={cal.sample_size:,}): "
+                f"`{cal.host_a}` train={cal.host_a_train_sec:.4f}s vs `{cal.host_b}` train={cal.host_b_train_sec:.4f}s "
+                f"(ratio={cal.train_ratio_a_over_b:.2f}x); "
+                f"test={cal.host_a_test_sec:.4f}s vs {cal.host_b_test_sec:.4f}s (ratio={cal.test_ratio_a_over_b:.2f}x)"
+            )
+        md_lines.append("")
+
+    return "\n".join(md_lines)
 
 
 def _fmt(val: float | None, decimals: int = 6) -> str | float:
@@ -1073,7 +1165,7 @@ class FileExperimentResultStore:
         scaling_exponents: Sequence[RQ4ScalingExponent] = (),
         cross_host_calibrations: Sequence[RQ4CrossHostCalibration] = (),
     ) -> dict[str, str]:
-        """Persist RQ4 folds CSVs, statistical summaries, scaling exponents, and LaTeX/protocol snippets."""
+        """Persist RQ4 folds CSVs, statistical summaries, scaling exponents, and protocol docs."""
         root = Path(run_dir)
         folds_dir = root / "folds"
         stat_dir = root / "statistic"
@@ -1302,7 +1394,7 @@ class FileExperimentResultStore:
         self._write_csv(scale_path, scale_fields, scale_rows)
         artifacts["scale_summary_csv"] = str(scale_path)
 
-        # 3. RQ4A efficiency summary CSV & LaTeX table
+        # 3. RQ4A efficiency summary CSV
         if efficiency_summaries:
             eff_fields = [
                 "model",
@@ -1395,12 +1487,7 @@ class FileExperimentResultStore:
             self._write_csv(eff_path, eff_fields, eff_rows)
             artifacts["efficiency_summary_csv"] = str(eff_path)
 
-            eff_tex = build_rq4a_latex_table(efficiency_summaries, setup_metadata)
-            eff_tex_path = stat_dir / "rq4a_efficiency_table.tex"
-            eff_tex_path.write_text(eff_tex, encoding="utf-8")
-            artifacts["rq4a_efficiency_tex"] = str(eff_tex_path)
-
-        # 4. RQ4B scaling exponents CSV & LaTeX table
+        # 4. RQ4B scaling exponents CSV
         if scaling_exponents:
             exp_fields = [
                 "model",
@@ -1432,12 +1519,6 @@ class FileExperimentResultStore:
             exp_path = stat_dir / "rq4b_scaling_exponents.csv"
             self._write_csv(exp_path, exp_fields, exp_rows)
             artifacts["scaling_exponents_csv"] = str(exp_path)
-
-        if rq4_mode == "donors_ladder" and scale_summaries:
-            b_tex = build_rq4b_latex_table(scale_summaries, scaling_exponents, setup_metadata)
-            b_tex_path = stat_dir / "rq4b_scalability_table.tex"
-            b_tex_path.write_text(b_tex, encoding="utf-8")
-            artifacts["rq4b_scalability_tex"] = str(b_tex_path)
 
         # 5. Cross-host calibration table
         if cross_host_calibrations:
@@ -1476,16 +1557,13 @@ class FileExperimentResultStore:
             self._write_csv(cal_path, cal_fields, cal_rows)
             artifacts["cross_host_calibration_csv"] = str(cal_path)
 
-        # 6. Environment & run-count protocol docs
-        env_md, env_tex = build_environment_protocol_docs(
+        # 6. Environment & run-count protocol doc (Markdown only)
+        env_md = _build_rq4_environment_protocol_md(
             setup_metadata, cross_host_calibrations=cross_host_calibrations
         )
         env_md_path = stat_dir / "rq4_environment_protocol.md"
-        env_tex_path = stat_dir / "rq4_environment_protocol.tex"
         env_md_path.write_text(env_md, encoding="utf-8")
-        env_tex_path.write_text(env_tex, encoding="utf-8")
         artifacts["environment_protocol_md"] = str(env_md_path)
-        artifacts["environment_protocol_tex"] = str(env_tex_path)
 
         # 7. Parallel calibration report & Run metadata JSON
         if isinstance(setup_metadata.get("parallel_calibration"), dict):

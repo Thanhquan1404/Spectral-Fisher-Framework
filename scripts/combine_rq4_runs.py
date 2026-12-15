@@ -326,11 +326,17 @@ def combine_rq4_runs(
     if not all_raw_units:
         raise ValueError("No valid RQ4 units found across provided run directories.")
 
-    # Unified combined figure gallery + cross-host calibration at output_dir/figures
+    # Unified combined figure gallery at output_dir/figures
     if render_figures:
+        if rq4a_scale and rq4b_scale:
+            unified_mode = "combined"
+        elif rq4a_scale:
+            unified_mode = "dataset_efficiency"
+        else:
+            unified_mode = "donors_ladder"
         unified_figs = exporter.render_rq4_figures(
             figures_dir=str(output_dir / "figures"),
-            rq4_mode="combined",
+            rq4_mode=unified_mode,
             scale_summaries=tuple(rq4b_scale) + tuple(rq4a_scale),
             efficiency_summaries=rq4a_eff,
             scaling_exponents=rq4b_exp,
@@ -354,7 +360,7 @@ def combine_rq4_runs(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Combine multi-host RQ4A and RQ4B runs, generate calibration, tables, and 6 figures."
+        description="Combine multi-host RQ4A and RQ4B runs, generate calibration, summary tables, and figures."
     )
     parser.add_argument(
         "--rq4a-runs",

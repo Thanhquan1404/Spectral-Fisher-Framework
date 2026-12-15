@@ -299,7 +299,7 @@ def test_scaling_exponents_and_6_figures_and_multihost_combine(tmp_path: Path) -
     assert ocsvm_exp.breakdown_size == 100_000
     assert ocsvm_exp.breakdown_reason == "TIMEOUT"
 
-    # Combine across hosts and verify all 6 figures + LaTeX + cross-host calibration
+    # Combine across hosts and verify figures + cross-host calibration (no LaTeX files)
     combined_dir = tmp_path / "combined"
     res = combine_rq4_runs(
         output_dir=combined_dir,
@@ -315,28 +315,71 @@ def test_scaling_exponents_and_6_figures_and_multihost_combine(tmp_path: Path) -
         "rq4b_memory_scaling_curves",
         "rq4b_scale_resilience_curves",
         "rq4a_accuracy_efficiency_pareto",
-        "rq4a_throughput_speedup_bars",
+        "rq4a_time_comparison_vs_sff",
+        "rq4a_memory_comparison_vs_sff",
+        "rq4a_memory_spike_comparison_vs_sff",
         "rq4a_time_distribution_47datasets",
         "rq4a_memory_distribution_47datasets",
     ):
         assert (figs_dir / f"{stem}.png").is_file()
         assert (figs_dir / f"{stem}.pdf").is_file()
 
-    # Also verify RQ4A distribution figures and median/IQR summary fields
+    # Also verify RQ4A distribution & relative comparison figures and summary CSVs
     rq4a_figs = combined_dir / "rq4a_efficiency" / "statistic" / "figures"
+    assert (rq4a_figs / "rq4a_time_comparison_vs_sff.png").is_file()
+    assert (rq4a_figs / "rq4a_memory_comparison_vs_sff.png").is_file()
     assert (rq4a_figs / "rq4a_time_distribution_47datasets.png").is_file()
     assert (rq4a_figs / "rq4a_memory_distribution_47datasets.png").is_file()
 
-    eff_tex = (combined_dir / "rq4a_efficiency" / "statistic" / "rq4a_efficiency_table.tex").read_text()
-    assert "Train Med [IQR]" in eff_tex
-
-    assert (combined_dir / "rq4a_efficiency" / "statistic" / "rq4a_efficiency_table.tex").is_file()
-    assert (combined_dir / "rq4b_scalability" / "statistic" / "rq4b_scalability_table.tex").is_file()
+    assert list(combined_dir.rglob("*.tex")) == []
+    assert (combined_dir / "rq4a_efficiency" / "statistic" / "rq4a_model_efficiency_summary.csv").is_file()
     assert (combined_dir / "rq4b_scalability" / "statistic" / "rq4_cross_host_calibration.csv").is_file()
-    env_tex = (combined_dir / "rq4b_scalability" / "statistic" / "rq4_environment_protocol.tex").read_text()
-    assert "4 timed runs" in env_tex
-    assert "win\\_gtx1660s" in env_tex
-    assert "gcp\\_t4\\_highram" in env_tex
+    env_md = (combined_dir / "rq4b_scalability" / "statistic" / "rq4_environment_protocol.md").read_text()
+    assert "`4` timed runs" in env_md
+    assert "win_gtx1660s" in env_md
+    assert "gcp_t4_highram" in env_md
+
+
+def test_combine_rq4a_only_with_donors_dataset_does_not_render_rq4b(tmp_path: Path) -> None:
+    units = [
+        _make_unit(
+            run_id="only_a",
+            rq4_mode="dataset_efficiency",
+            dataset_name=ds,
+            sample_size=10_000,
+            model_name=m,
+            model_family=fam,
+            fold=1,
+            repeat=1,
+            host_tag="host1",
+            time_train=t_tr,
+            time_test=t_te,
+            peak_rss=rss,
+        )
+        for ds in ("11_donors", "2_annthyroid")
+        for m, fam, t_tr, t_te, rss in (
+            ("SFF_OD", "spectral", 0.25, 0.02, 180.0),
+            ("PCA", "spectral", 0.06, 0.01, 200.0),
+        )
+    ]
+    run_a = tmp_path / "run_a"
+    sc = aggregate_rq4_scale_summaries(units)
+    eff = aggregate_rq4_efficiency_summaries(sc)
+    FileExperimentResultStore().save_rq4_results(
+        run_dir=str(run_a),
+        rq4_mode="dataset_efficiency",
+        setup_metadata={"host_tag": "host1", "n_splits": 2, "timing_repeats": 1, "warmup_runs": 0},
+        unit_results=units,
+        scale_summaries=sc,
+        efficiency_summaries=eff,
+    )
+    out_dir = tmp_path / "out_a"
+    combine_rq4_runs(output_dir=out_dir, rq4a_runs=[run_a], render_figures=True)
+    figs_dir = out_dir / "figures"
+    assert (figs_dir / "rq4a_time_comparison_vs_sff.png").is_file()
+    assert (figs_dir / "rq4a_memory_comparison_vs_sff.png").is_file()
+    assert not any(p.name.startswith("rq4b_") for p in figs_dir.iterdir())
+    assert list(out_dir.rglob("*.tex")) == []
 
 
 def test_run_rq4_cli_parser_defaults() -> None:
