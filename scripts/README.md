@@ -8,10 +8,14 @@ This directory contains composable CLI runners and observability tools for the S
 | :--- | :--- |
 | `scripts/run_rq1.py` | Run the **RQ1 Effectiveness Benchmark** (leak-free K-fold CV, multi-seed evaluation, `(1 - nu)` quantile calibration, Friedman/Nemenyi/Holm-Wilcoxon tests, statistical plots, and Terminal 1 logs). |
 | `scripts/run_rq2.py` | Run the **RQ2 Robustness Benchmark** (noise stress tests: irrelevant features, duplicate features, and training label contamination across noise ratios; degradation curves, retention rates, and high-stress Friedman/Nemenyi tests). |
+| `scripts/run_rq3.py` | Run the **RQ3 Synthetic Outlier Archetypes Benchmark** across `global`, `cluster`, `local`, and `dependency` anomaly mechanisms with CUDA batched execution, `--order sjf`, `--resume`, radar/bar/heatmap/2×2 CD figures. |
+| `scripts/run_rq4.py` | Run the **RQ4 Computational Efficiency & Scalability Benchmark** (`dataset_efficiency` on 19/47 datasets capped at 10k, and `donors_ladder` 10k–500k on `11_donors`) with Adaptive Hybrid physical-core isolation, 3-phase RSS/VRAM tracking, OOM/timeout guards, and 1.0× time/memory figures. |
 | `scripts/combine_rq1_runs.py` | Combine multiple **RQ1** run directories (e.g., classical/spectral CPU run + deep GPU run) into unified summaries, statistical tests, and figures. |
 | `scripts/combine_rq2_runs.py` | Combine multiple **RQ2** run/stressor directories across all discovered stressors into unified fold CSVs, noise/degradation summaries, high-stress statistical tests, and figures. |
+| `scripts/combine_rq3_runs.py` | Combine multiple **RQ3** run directories across archetypes into unified per-archetype summaries, cross-archetype rankings, statistical tests, and figures. |
+| `scripts/combine_rq4_runs.py` | Combine multi-host or sharded **RQ4A** (`--rq4a-runs`) and/or **RQ4B** (`--rq4b-runs`) runs into unified CSVs, cross-host calibrations, power-law scaling exponents, protocol docs, and PNG/PDF figures. |
 | `scripts/run_dashboard.py` | Launch **Terminal 2 Live Rich Dashboard** showing overall completion, per-model success %, dataset progress, and `SFF_OD` vs. best baseline comparisons configured via `configs/external/dashboard.yaml`. |
-| `scripts/generate_synthetic.py` | Generate synthetic tabular benchmark datasets for robustness/scalability experiments. |
+| `scripts/generate_synthetic.py` | Generate 4-archetype synthetic `.npz` datasets (`global`, `cluster`, `local`, `dependency`) from ADBench Classical pools with parallel workers and integrity verification. |
 
 ---
 
@@ -339,4 +343,123 @@ Useful options:
 - `--stat-noise-level`: Override the noise level used for high-stress statistical tests (default: maximum evaluated noise level).
 - `--common-datasets-only`: Restrict noise-level summaries and degradation curves strictly to datasets where every model succeeded (statistical tests always use the common dataset intersection across all models so no model is dropped).
 - `--no-figures`: Skip rendering PNG degradation curves, heatmaps, and high-stress CD diagrams.
+
+---
+
+## Clean RQ3 Synthetic Archetype Modes (`scripts/run_rq3.py` & `scripts/generate_synthetic.py`)
+
+RQ3 diagnoses detector behavior across four controlled anomaly generation mechanisms:
+1. **Global (`global`)**: Uniform outliers sampled outside normal support bounds with margin `global_margin`.
+2. **Cluster (`cluster`)**: GMM-based shifted cluster anomalies scaled by `alpha_cluster`.
+3. **Local (`local`)**: Local covariance-perturbed anomalies around GMM components scaled by `alpha_local`.
+4. **Dependency (`dependency`)**: Multivariate dependency-breaking anomalies (e.g., `gaussian_copula` correlation inversion).
+
+### 1. Generate Synthetic Datasets (`scripts/generate_synthetic.py`)
+
+```bash
+# Generate all 47 datasets x 4 archetypes cleanly and verify finite shapes/labels
+.venv/bin/python scripts/generate_synthetic.py --config configs/adbench/synthetic.yaml --all --clean --verify
+```
+
+Key flags: `--source-root`, `--source-subdir`, `--output-dir`, `--datasets`, `--scenarios`, `--seed`, `--max-samples`, `--workers`, `--overwrite`, `--clean`, `--verify`.
+
+### 2. Run RQ3 Benchmark (`scripts/run_rq3.py`)
+
+```bash
+# Full RQ3 preset with Shortest-Job-First dataset ordering and checkpoint resume
+.venv/bin/python scripts/run_rq3.py \
+  --preset experiment/paper_rq1_to_rq6.yaml \
+  --run-name rq3_all_47 \
+  --order sjf \
+  --resume
+
+# Focus on specific archetypes and SFF-OD evolutions
+.venv/bin/python scripts/run_rq3.py \
+  --preset experiment/paper_rq1_to_rq6.yaml \
+  --run-name rq3_all_47 \
+  --archetype global dependency \
+  --evolution all \
+  --models SFF_OD SFF_OD_v1_2 SFF_OD_v2 SFF_OD_v2_2
+```
+
+Additional RQ3-specific flags:
+- `--archetype`: Filter to one or more of `global`, `cluster`, `local`, `dependency`.
+- `--order`: `"default"` (pool order) or `"sjf"` (Shortest-Job-First by sample count).
+- `--max-batched-models`: Override parallel CUDA deep-model batching width; `--no-cuda-graphs` disables CUDA Graph capture.
+- `--resume`: Fast-skip already-completed units from `checkpoints/<archetype>_units.jsonl`.
+
+### 3. Combine RQ3 Runs (`scripts/combine_rq3_runs.py`)
+
+```bash
+.venv/bin/python scripts/combine_rq3_runs.py \
+  --run-dirs outputs/RQ3/rq3_cpu outputs/RQ3/rq3_gpu \
+  --output-dir outputs/RQ3/combined \
+  --reference-model SFF_OD
+```
+
+Outputs are organized under `outputs/RQ3/<run_id>/`:
+- Per-archetype folders (`global/`, `cluster/`, `local/`, `dependency/`) containing `folds/`, `statistic/models_{kfold,total}_summary.csv`, `statistical_tests.{csv,json}`, and `statistic/figures/`.
+- Unified `summary/` containing `archetype_model_summary.csv`, `cross_archetype_ranking.csv`, and `summary/figures/` (radar, grouped bars, heatmap, and 2×2 CD grids).
+
+---
+
+## Clean RQ4 Efficiency & Scalability Modes (`scripts/run_rq4.py` & `scripts/combine_rq4_runs.py`)
+
+RQ4 evaluates computational efficiency and memory scaling across two dedicated modes:
+- **RQ4A (`dataset_efficiency`)**: Multi-dataset runtime, throughput, and memory profiling across 19 or 47 ADBench Classical datasets (capped at `N <= 10,000`, `5` folds × `5` timing repeats + `1` warmup pass).
+- **RQ4B (`donors_ladder`)**: Sample-size scaling ladder on `11_donors` (`10k, 25k, 50k, 100k, ..., 500k`) measuring empirical power-law exponents $\hat{\alpha}$ ($T(N) \propto N^{\hat{\alpha}}$) and OOM/timeout breakdown points.
+
+### 1. Run RQ4 Benchmarks (`scripts/run_rq4.py`)
+
+```bash
+# RQ4A: 47 datasets efficiency benchmark (N <= 10k)
+.venv/bin/python scripts/run_rq4.py \
+  --preset experiment/paper_rq1_to_rq6.yaml \
+  --run-name rq4_efficiency_47 \
+  --host-tag local_workstation \
+  --resume
+
+# RQ4B: 11_donors scalability ladder (10k to 500k)
+.venv/bin/python scripts/run_rq4.py \
+  --preset experiment/paper_rq1_to_rq6.yaml \
+  --run-name rq4_scalability_donors \
+  --sample-sizes 10000 25000 50000 100000 250000 500000 \
+  --host-tag local_workstation \
+  --resume
+```
+
+Key RQ4 flags:
+- `--mode`: Override `dataset_efficiency` or `donors_ladder`.
+- `--timing-repeats`, `--warmup-runs`: Control timed repeat count (default `5`) and untimed warmup passes (default `1`).
+- `--fit-timeout-sec`, `--predict-timeout-sec`, `--no-skip-larger-on-failure`: Per-unit timeout guards (`0` disables) and automatic skip of larger $N$ after OOM/TIMEOUT.
+- `--isolate-subprocess` / `--no-isolate-subprocess`, `--isolate-min-samples`, `--heap-drift-recycle-mb`: Subprocess isolation and post-GC heap-drift worker recycling.
+- `--model-threads`, `--max-cpu-workers`, `--parallel-max-samples`, `--skip-calibration`, `--no-concurrent-gpu-lane`: Adaptive Hybrid CPU/GPU scheduling controls.
+- `--uncap-knfst`: Remove the default `max_train_size=3000` cap on `KNFST` to profile full $O(N^2)$ scaling.
+- `--host-tag`: Explicit hardware identifier recorded on every unit for cross-host calibration.
+
+### 2. Combine RQ4 Shards (`scripts/combine_rq4_runs.py`)
+
+```bash
+.venv/bin/python scripts/combine_rq4_runs.py \
+  --rq4a-runs outputs/RQ4/RQ4_47datasets_machinemodels outputs/RQ4/RQ4_47datasets_evolutions outputs/RQ4/RQ4_47datasets_deepmodels \
+  --output-dir outputs/RQ4/47datasets_all_evo \
+  --reference-model SFF_OD
+```
+
+Pass `--rq4b-runs` alongside `--rq4a-runs` to produce a unified gallery under `<output-dir>/figures/`.
+
+### 3. RQ4 Outputs & Paper-Aligned Figures
+
+Under `<output-dir>/rq4a_efficiency/statistic/` (and `rq4b_scalability/statistic/` when RQ4B runs are included):
+- **CSV summaries**: `rq4a_dataset_model_summary.csv`, `rq4a_model_efficiency_summary.csv`, `rq4b_donors_scale_summary.csv`, `rq4b_scaling_exponents.csv`, `rq4_cross_host_calibration.csv`, `parallel_calibration.json`.
+- **Protocol disclosure**: `rq4_environment_protocol.md` (host hardware, library versions, execution policy, and cross-host calibration summary).
+- **Publication PNG & PDF figures** (highlighting `SFF_OD` / `SFF*` in green `#15803d` against neutral grayscale baselines):
+  - `rq4a_time_comparison_vs_sff.{png,pdf}` — Train/inference throughput + relative train time ratio (`SFF_OD = 1.0x`)
+  - `rq4a_memory_comparison_vs_sff.{png,pdf}` — Peak RSS & memory spike + relative peak memory ratio (`SFF_OD = 1.0x`)
+  - `rq4a_memory_spike_comparison_vs_sff.{png,pdf}` — Relative net memory spike ratio (`SFF_OD = 1.0x`)
+  - `rq4a_accuracy_efficiency_pareto.{png,pdf}` — AUCROC / AUCPR vs. total latency Pareto frontier
+  - `rq4a_time_distribution_47datasets.{png,pdf}` — Per-model train/inference runtime boxplots across datasets
+  - `rq4a_memory_distribution_47datasets.{png,pdf}` — Peak RSS boxplots + 3-phase (Loading/Fit/Predict) net memory spike breakdown
+  - `rq4b_temporal_scaling_curves.{png,pdf}`, `rq4b_temporal_scaling_lightweight.{png,pdf}`, `rq4b_memory_scaling_curves.{png,pdf}`, `rq4b_scale_resilience_curves.{png,pdf}` (when RQ4B multi-size runs are present)
+
 
