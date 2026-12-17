@@ -29,6 +29,7 @@ Spectral-Fisher-Framework/
 │   ├── infrastructure/     # Data loaders, model adapters, isolated/batched runners, persistence, figures, stats
 │   ├── external/           # Structured terminal logger (Channel 1) & Rich live dashboard (Channel 2)
 │   └── shared_helpers/     # Config merging, hardware profile resolver, quantile calibration, stats math
+├── docs/                   # Architecture, hardware/observability, protocol/HPO, and testing guides
 ├── scripts/                # CLI runners (run_rq1..4.py, combine_rq1..4.py, run_dashboard.py, generate_synthetic.py)
 ├── set-up/                 # Cross-platform uv environment bootstrap scripts & verify_env.py
 ├── notebooks/              # Cloud GPU notebooks (rq1_experiment.ipynb .. rq4_experiment.ipynb) for Colab/Drive
@@ -37,10 +38,14 @@ Spectral-Fisher-Framework/
 └── pyproject.toml          # Project metadata, dependencies, pytest & ruff configuration
 ```
 
-Subdirectory guides:
+Documentation guides:
+- [`docs/architecture.md`](docs/architecture.md) — Clean Architecture layers, domain ports, and model/scenario extension guide
+- [`docs/hardware_and_observability.md`](docs/hardware_and_observability.md) — Hardware profiles, GPU/CPU governance, RQ4 isolation, and live dashboard
+- [`docs/protocol_and_hpo.md`](docs/protocol_and_hpo.md) — Leakage-free CV protocol, $(1-\nu)$ calibration, statistical tests, and isolated HPO
+- [`docs/testing_and_contributing.md`](docs/testing_and_contributing.md) — Test suite matrix, Ruff/pytest verification, and contributor checklist
 - [`models/README.md`](models/README.md) — Mathematical formulation and 2×2 evolution matrix for `SFF-OD`
 - [`configs/README.md`](configs/README.md) — YAML hierarchy, override precedence, and hardware profile reference
-- [`scripts/README.md`](scripts/README.md) — Detailed CLI arguments and output directory layouts
+- [`scripts/README.md`](scripts/README.md) — Detailed CLI arguments and output directory layouts for RQ1–RQ4
 - [`set-up/README.md`](set-up/README.md) — OS-specific CUDA/MPS/CPU installation and verification
 - [`notebooks/README.md`](notebooks/README.md) — Running RQ1–RQ4 on Google Colab with Google Drive checkpointing
 
