@@ -111,6 +111,7 @@ class RQ4ScalabilityUseCase:
         governor: Any | None = None,
         checkpoint_store: Any | None = None,
         resume: bool = False,
+        retry_incomplete: bool = False,
     ) -> None:
         self.data_repository = data_repository
         self.cv_splitter = cv_splitter
@@ -122,6 +123,7 @@ class RQ4ScalabilityUseCase:
         self.governor = governor
         self.checkpoint_store = checkpoint_store
         self.resume = resume
+        self.retry_incomplete = retry_incomplete
 
     @staticmethod
     def resolve_rq4_mode(bundle: ExperimentBundle) -> str:
@@ -190,8 +192,18 @@ class RQ4ScalabilityUseCase:
 
         completed_map: dict[tuple[str, str, int, str, int, int, int], RQ4UnitResult] = {}
         breakdown_by_model: dict[str, tuple[int, str]] = {}
+        pruned_incomplete = 0
         if self.resume and self.checkpoint_store is not None:
-            completed_map = dict(self.checkpoint_store.load_completed_units(rq4_mode))
+            if self.retry_incomplete:
+                drop_fn = getattr(self.checkpoint_store, "drop_incomplete_units", None)
+                if callable(drop_fn):
+                    _, pruned_incomplete = drop_fn(rq4_mode)
+                loaded_units = dict(self.checkpoint_store.load_completed_units(rq4_mode))
+                completed_map = {
+                    k: u for k, u in loaded_units.items() if u.status == "OK"
+                }
+            else:
+                completed_map = dict(self.checkpoint_store.load_completed_units(rq4_mode))
             for u in completed_map.values():
                 if u.status in ("OOM", "TIMEOUT"):
                     prev = breakdown_by_model.get(u.model_name)
@@ -200,6 +212,13 @@ class RQ4ScalabilityUseCase:
 
         if tracker is not None:
             tracker.start()
+            if pruned_incomplete > 0:
+                tracker.log(
+                    "INFO",
+                    "RESUME",
+                    f"Pruned {pruned_incomplete} non-OK checkpointed RQ4 ({rq4_mode}) units for retry.",
+                    {"run_id": run_id, "host_tag": resolved_host_tag},
+                )
             if completed_map:
                 tracker.log(
                     "INFO",

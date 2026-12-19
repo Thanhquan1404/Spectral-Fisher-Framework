@@ -200,7 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Hardware worker count (0 = auto all host CPU cores).",
     )
-    parser.add_argument("--max-hw-pct", type=float, default=90.0, help="Hardware governor ceiling %.")
+    parser.add_argument("--max-hw-pct", type=float, default=90.0, help="Hardware governor ceiling %%.")
     parser.add_argument("--run-id", default=None, help="Explicit run_id folder under outputs/RQ4/.")
     parser.add_argument("--output-dir", default=None, help="Override root outputs directory.")
     parser.add_argument("--snapshot", default=None, help="Override Terminal 2 JSON snapshot path.")
@@ -209,6 +209,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-archive", action="store_true", help="Skip archiving progress_state.json.")
     parser.add_argument("--fail-fast", action="store_true", help="Abort on first non-OOM/non-timeout failure.")
     parser.add_argument("--resume", action="store_true", help="Resume from JSONL checkpoint ledger.")
+    parser.add_argument(
+        "--retry-incomplete",
+        action="store_true",
+        help="With --resume, prune non-OK (FAILED/TIMEOUT/OOM/SKIPPED_AFTER_FAILURE) entries and re-run them.",
+    )
     return parser
 
 
@@ -441,6 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         governor=governor,
         checkpoint_store=checkpoint_store,
         resume=args.resume,
+        retry_incomplete=args.retry_incomplete,
     )
 
     try:

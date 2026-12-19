@@ -348,3 +348,37 @@ def test_persistent_worker_3phase_ram_no_torch_and_ecod_copod_guard(tmp_path: Pa
         assert cal_step.stepped_down is True
         assert cal_step.effective_workers == 1
         assert cal_step.status == "STEPPED_DOWN"
+
+
+def test_outcome_from_json_ignores_unknown_schema_fields() -> None:
+    from src.infrastructure.models.isolated_unit_runner import _outcome_from_json
+
+    raw = {
+        "status": "OK",
+        "execution_device": "cpu",
+        "threshold": 0.42,
+        "metrics": {
+            "aucroc": 0.95,
+            "aucpr": 0.85,
+            "accuracy": 0.91,
+            "mcc": 0.62,
+            "f1": 0.70,
+            "precision": 0.75,
+            "recall": 0.66,
+            "future_metric_field": 123.0,
+        },
+        "resources": {
+            "time_train": 1.0,
+            "time_test": 0.2,
+            "time_total": 1.2,
+            "peak_memory_mb": 200.0,
+            "memory_delta_mb": 10.0,
+            "baseline_rss_mb": 180.0,
+            "future_telemetry_field": 999.0,
+        },
+        "error_message": None,
+    }
+    outcome = _outcome_from_json(raw)
+    assert outcome.status == "OK"
+    assert outcome.metrics is not None and outcome.metrics.aucroc == 0.95
+    assert outcome.resources is not None and outcome.resources.baseline_rss_mb == 180.0

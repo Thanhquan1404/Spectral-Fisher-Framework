@@ -153,3 +153,38 @@ class RQ4CheckpointStore:
                 except Exception:
                     continue
         return completed
+
+    def drop_incomplete_units(self, rq4_mode: str) -> tuple[int, int]:
+        """Atomically prune non-OK units from the JSONL ledger for clean retry on resume.
+
+        Returns ``(kept_ok_count, dropped_non_ok_count)``.
+        """
+        path = self._file_path(rq4_mode)
+        if not path.is_file():
+            return 0, 0
+
+        with self._write_lock:
+            completed: dict[RQ4UnitKey, RQ4UnitResult] = {}
+            with open(path, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        raw = json.loads(stripped)
+                        unit = _dict_to_rq4_unit(raw)
+                        completed[make_rq4_unit_key(unit)] = unit
+                    except Exception:
+                        continue
+
+            ok_units = [u for u in completed.values() if u.status == "OK"]
+            dropped = len(completed) - len(ok_units)
+            if dropped > 0:
+                tmp_path = path.with_suffix(".jsonl.tmp")
+                with open(tmp_path, "w", encoding="utf-8") as handle:
+                    for unit in ok_units:
+                        handle.write(json.dumps(asdict(unit), ensure_ascii=False) + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp_path, path)
+            return len(ok_units), dropped

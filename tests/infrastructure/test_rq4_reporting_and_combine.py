@@ -395,12 +395,16 @@ def test_run_rq4_cli_parser_defaults() -> None:
             "25000",
             "--timing-repeats",
             "5",
+            "--resume",
+            "--retry-incomplete",
         ]
     )
     assert args.run_name == "rq4_scalability_donors"
     assert args.host_tag == "win_gtx1660s"
     assert args.sample_sizes == [10000, 25000]
     assert args.timing_repeats == 5
+    assert args.resume is True
+    assert args.retry_incomplete is True
 
 
 def test_rq4_checkpoint_store_backward_compatible_and_3phase(tmp_path: Path) -> None:

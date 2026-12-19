@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
@@ -389,11 +389,23 @@ def _outcome_to_dict(outcome: UnitExecutionOutcome) -> dict[str, Any]:
     }
 
 
+_EVAL_METRICS_FIELDS: frozenset[str] = frozenset(f.name for f in fields(EvaluationMetrics))
+_UNIT_RESOURCE_FIELDS: frozenset[str] = frozenset(f.name for f in fields(UnitResourceMetrics))
+
+
 def _outcome_from_json(raw: dict[str, Any]) -> UnitExecutionOutcome:
     m_raw = raw.get("metrics")
-    metrics = EvaluationMetrics(**m_raw) if isinstance(m_raw, dict) else None
+    metrics = (
+        EvaluationMetrics(**{k: v for k, v in m_raw.items() if k in _EVAL_METRICS_FIELDS})
+        if isinstance(m_raw, dict)
+        else None
+    )
     r_raw = raw.get("resources")
-    resources = UnitResourceMetrics(**r_raw) if isinstance(r_raw, dict) else None
+    resources = (
+        UnitResourceMetrics(**{k: v for k, v in r_raw.items() if k in _UNIT_RESOURCE_FIELDS})
+        if isinstance(r_raw, dict)
+        else None
+    )
     return UnitExecutionOutcome(
         status=str(raw.get("status", "FAILED")),
         execution_device=str(raw.get("execution_device", "cpu")),

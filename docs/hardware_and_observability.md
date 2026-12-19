@@ -54,7 +54,7 @@ In **RQ4**, `configs/scenario/rq4_scalability.yaml` sets `disable_batched_gpu: t
    - For `N >= 50,000`, switches strictly to `W = 1` serial CPU execution to eliminate memory-bandwidth contention.
 3. **Startup Drift Calibration (`calibrate_parallel: true`)**: Compares `W = 1` vs. parallel `W` timing on startup; if drift exceeds `calibration_max_drift_pct` (`15.0%`), automatically steps `W` down.
 4. **3-Phase Memory Polling**: Samples RSS at `rss_poll_interval_ms: 15.0` across **Loading**, **Fit**, and **Predict** phases, plus CUDA peak allocated VRAM for deep models, recycling persistent workers when post-GC RSS drifts above `heap_drift_recycle_mb` (`64.0 MB`).
-5. **OOM / Timeout Guards**: Applies `fit_timeout_sec` (`600.0s`) and `predict_timeout_sec` (`300.0s`) and skips larger `11_donors` sizes for a model once it hits `OOM` or `TIMEOUT` (`skip_larger_on_failure: true`).
+5. **OOM / Timeout Guards**: Applies `fit_timeout_sec` (`1800.0s`) and `predict_timeout_sec` (`900.0s`) and skips larger `11_donors` sizes for a model once it hits `OOM` or `TIMEOUT` (`skip_larger_on_failure: true`).
 
 ---
 

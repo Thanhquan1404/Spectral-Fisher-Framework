@@ -111,6 +111,10 @@ def test_all_paper_models_and_scenarios_registered() -> None:
         scenario = _load_yaml(CONFIGS_DIR / "scenario" / filename)
         assert scenario["rq_id"] == f"RQ{rq_idx}"
 
+    rq4_cfg = _load_yaml(CONFIGS_DIR / "scenario" / "rq4_scalability.yaml")
+    assert rq4_cfg["options"]["fit_timeout_sec"] >= 1800.0
+    assert rq4_cfg["options"]["predict_timeout_sec"] >= 900.0
+
 
 def test_no_machine_specific_or_personal_paths_in_configs_and_setup() -> None:
     target_files = list(CONFIGS_DIR.rglob("*.yaml")) + [CONFIGS_DIR / "README.md"] + list(SETUP_DIR.glob("*"))

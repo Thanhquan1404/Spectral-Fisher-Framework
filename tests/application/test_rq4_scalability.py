@@ -510,3 +510,62 @@ def test_rq4_adaptive_hybrid_scheduler_disjoint_cores_and_serial_crossover(tmp_p
     cal_json = Path(summary.output_dir) / "statistic" / "parallel_calibration.json"
     assert cal_json.is_file()
     assert json.loads(cal_json.read_text(encoding="utf-8"))["status"] == "OK"
+
+
+def test_rq4_resume_retry_incomplete_prunes_and_completes_timeouts(tmp_path: Path) -> None:
+    bundle = _make_bundle(
+        tmp_path,
+        rq4_mode="donors_ladder",
+        datasets=("11_donors",),
+        subset_sizes=(100, 200, 400),
+        n_splits=2,
+        timing_repeats=2,
+        warmup_runs=1,
+    )
+    ckpt_dir = tmp_path / "outputs" / "RQ4" / "run_retry" / "checkpoints"
+    store = RQ4CheckpointStore(ckpt_dir)
+
+    # First run: IForest times out at N=200 and auto-skips N=400
+    failing_runner = _FakeUnitRunner(fail_model_at={("IForest", 200): "TIMEOUT"})
+    uc_fail = RQ4ScalabilityUseCase(
+        data_repository=_FakeRepo(),
+        cv_splitter=_FakeSplitter(),
+        preprocessor=_FakePreprocessor(),
+        unit_runner=failing_runner,
+        result_store=FileExperimentResultStore(),
+        checkpoint_store=store,
+        resume=False,
+    )
+    summary_fail = uc_fail.execute(bundle, run_id="run_retry", host_tag="test_host", render_figures=False)
+    assert summary_fail.succeeded_units == 16
+    assert summary_fail.timeout_units == 1
+    assert summary_fail.skipped_units == 7
+
+    # Second run with retry_incomplete=True: prunes the 8 non-OK units and finishes all 24 OK
+    healthy_runner = _FakeUnitRunner()
+    uc_retry = RQ4ScalabilityUseCase(
+        data_repository=_FakeRepo(),
+        cv_splitter=_FakeSplitter(),
+        preprocessor=_FakePreprocessor(),
+        unit_runner=healthy_runner,
+        result_store=FileExperimentResultStore(),
+        checkpoint_store=store,
+        resume=True,
+        retry_incomplete=True,
+    )
+    summary_retry = uc_retry.execute(bundle, run_id="run_retry", host_tag="test_host", render_figures=False)
+    assert summary_retry.total_units == 24
+    assert summary_retry.succeeded_units == 24
+    assert summary_retry.timeout_units == 0
+    assert summary_retry.skipped_units == 0
+
+    # Only the 8 previously incomplete IForest units (+2 warmups) should have executed
+    assert sum(1 for c in healthy_runner.calls if not c[3]) == 8
+    assert all(c[0] == "IForest" for c in healthy_runner.calls)
+
+    # JSONL ledger itself must contain exactly 24 clean OK lines
+    ledger_lines = [
+        line for line in (ckpt_dir / "rq4_donors_ladder_units.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    assert len(ledger_lines) == 24
+    assert all(u.status == "OK" for u in store.load_completed_units("donors_ladder").values())

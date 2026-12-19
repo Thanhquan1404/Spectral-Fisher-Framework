@@ -22,8 +22,8 @@ options:
   warmup_runs: 1                    # 1 in-process warmup pass before timed measurement
   track_memory_mb: true
   rss_poll_interval_ms: 15.0        # Background RSS polling interval for true transient peak
-  fit_timeout_sec: 600.0            # Per-unit fit timeout guard in seconds (null disables)
-  predict_timeout_sec: 300.0        # Per-unit inference timeout guard in seconds (null disables)
+  fit_timeout_sec: 1800.0           # Per-unit fit timeout guard in seconds (null disables)
+  predict_timeout_sec: 900.0        # Per-unit inference timeout guard in seconds (null disables)
   skip_larger_on_failure: true      # On TIMEOUT/OOM at size N_k, auto-skip N > N_k for that model
   isolate_subprocess_min_samples: 1 # Uniform clean persistent worker isolation across all dataset sizes
   model_threads: 1                  # Strict 1 thread per CPU model (ECOD/COPOD always locked to 1)
